@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fbe import batch as batch_mod
 from fbe import pipeline, writer
+from fbe import search as search_mod
 from fbe.calibrate import CALIBRATOR_VERSION
 from fbe.cost import CostCapExceededError, actual_cost_usd, enforce_cap, estimate_cost
 from fbe.data import (
@@ -33,6 +34,11 @@ HISTORY_PATH = RUNS_DIR / "history.jsonl"
 DRYRUN_HISTORY_PATH = RUNS_DIR / "history.dryrun.jsonl"
 
 DRYRUN_OUT_SUBDIR = "dryrun"  # a dry run's stub forecasts never share a path with a real run's
+
+LIVE_ARMS = ("raw", "control", "platt")  # the three files `fbe live` writes
+SEARCH_OUT_SUBDIR = "search"  # `fbe search` output; never shares a path with `fbe live`'s files
+SEARCH_HISTORY_PATH = RUNS_DIR / "history_search.jsonl"  # never the raw arm's Platt pool
+SEARCH_DRYRUN_HISTORY_PATH = RUNS_DIR / "history_search.dryrun.jsonl"
 
 MAX_FAILURE_RATE = 0.02  # refuse to write or score a round whose failure rate is above this
 
@@ -549,14 +555,7 @@ def _same_name(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
 
 
-def _resolve_arm_identities(args: argparse.Namespace) -> dict[str, tuple[str, str, str]]:
-    """arm -> (organization, model_organization, filename slug). FRI allows at most one public
-    file per round: the --public-arm file carries --org; every other arm is anonymous."""
-    public_arm = getattr(args, "public_arm", None) or "raw"
-    anon_org = getattr(args, "anon_org", None)
-    if public_arm not in writer.ARM_FILE_NUMBER:
-        print(f"REFUSED: --public-arm {public_arm!r} must be one of raw, control, platt", file=sys.stderr)
-        sys.exit(2)
+def _check_anon_org(anon_org: str | None) -> None:
     if anon_org is None or not anon_org.strip():
         print(
             "REFUSED: --anon-org is required (FRI allows at most one public file per round; "
@@ -567,10 +566,9 @@ def _resolve_arm_identities(args: argparse.Namespace) -> dict[str, tuple[str, st
     if anon_org != " ".join(anon_org.split()):
         print(f"REFUSED: --anon-org {anon_org!r} has leading, trailing or repeated whitespace", file=sys.stderr)
         sys.exit(2)
-    if _same_name(anon_org, args.org):
-        print(f"REFUSED: --anon-org {anon_org!r} matches --org; the anonymous files would be public", file=sys.stderr)
-        sys.exit(2)
-    anon_slug = getattr(args, "anon_slug", None)
+
+
+def _derive_anon_slug(anon_org: str, anon_slug: str | None) -> str:
     if anon_slug is None:
         m = _FRI_ANON_ORG_RE.match(anon_org)
         if not m:
@@ -584,6 +582,22 @@ def _resolve_arm_identities(args: argparse.Namespace) -> dict[str, tuple[str, st
     elif not _SLUG_RE.match(anon_slug):
         print(f"REFUSED: --anon-slug {anon_slug!r} must match [A-Za-z0-9_-]+", file=sys.stderr)
         sys.exit(2)
+    return anon_slug
+
+
+def _resolve_arm_identities(args: argparse.Namespace) -> dict[str, tuple[str, str, str]]:
+    """arm -> (organization, model_organization, filename slug). FRI allows at most one public
+    file per round: the --public-arm file carries --org; every other arm is anonymous."""
+    public_arm = getattr(args, "public_arm", None) or "raw"
+    anon_org = getattr(args, "anon_org", None)
+    if public_arm not in LIVE_ARMS:
+        print(f"REFUSED: --public-arm {public_arm!r} must be one of raw, control, platt", file=sys.stderr)
+        sys.exit(2)
+    _check_anon_org(anon_org)
+    if _same_name(anon_org, args.org):
+        print(f"REFUSED: --anon-org {anon_org!r} matches --org; the anonymous files would be public", file=sys.stderr)
+        sys.exit(2)
+    anon_slug = _derive_anon_slug(anon_org, getattr(args, "anon_slug", None))
     try:
         public_slug = writer.filename_slug(args.org)
     except writer.ValidationError as e:
@@ -596,7 +610,7 @@ def _resolve_arm_identities(args: argparse.Namespace) -> dict[str, tuple[str, st
         arm: (args.org, writer.MODEL_ORGANIZATION, public_slug)
         if arm == public_arm
         else (anon_org, anon_org, anon_slug)
-        for arm in writer.ARM_FILE_NUMBER
+        for arm in LIVE_ARMS
     }
 
 
@@ -738,6 +752,214 @@ def cmd_live(args: argparse.Namespace) -> None:
     print(json.dumps(written, indent=2))
 
 
+def _run_search_forecast(
+    model: ModelSpec, specs, args, run_dir: Path | None,
+) -> batch_mod.BatchOutcome:
+    """Dispatch the search arm's calls: the stub under --dry-run, an existing batch under
+    --resume-batch, the synchronous path under --no-batch, else a new batch."""
+    if args.dry_run:
+        return batch_mod.run_stub(specs, seed=args.seed)
+    client = _get_client()
+    build = search_mod.params_builder(args.max_searches)
+    if args.resume_batch:
+        return batch_mod.run_batch_resume(
+            client, args.resume_batch, specs, run_dir=run_dir, server_tools=True
+        )
+    if args.no_batch:
+        return batch_mod.run_sync(client, specs, model, build_params=build, server_tools=True)
+    return batch_mod.run_batch(
+        client, specs, model, run_dir=run_dir, build_params=build, server_tools=True
+    )
+
+
+def _pilot_report(
+    args, model, rows, pilot_specs, outcome, failure_reasons, cost, run_dir
+) -> list[str]:
+    use_batch = not args.no_batch
+    n = len(pilot_specs)
+    n_pause = sum(1 for r in outcome.stop_reasons.values() if r == "pause_turn")
+    per_q = {
+        s.qid: search_mod.question_cost_usd(outcome.usage.get(s.qid, {}), model, use_batch)
+        for s in pilot_specs
+    }
+    kind_by_qid = {s.qid: s.kind for s in pilot_specs}
+    full_specs = build_call_specs(rows)
+    full_counts = {"market": 0, "dataset": 0}
+    for s in full_specs:
+        full_counts[s.kind] += 1
+    projected, means = search_mod.project_full_cost(per_q, kind_by_qid, full_counts)
+    n_search = cost["web_search_requests"]
+    lines = [
+        f"# Search pilot {args.date} ({'dry run' if args.dry_run else 'live'})",
+        f"model: {args.model}; max searches per question: {args.max_searches}; "
+        f"{'batch' if use_batch else 'sync'} pricing",
+        f"questions: {n} ({sum(1 for s in pilot_specs if s.kind == 'market')} market, "
+        f"{sum(1 for s in pilot_specs if s.kind == 'dataset')} dataset)",
+        f"total searches: {n_search}",
+        f"searches per question: {n_search / n if n else 0.0:.2f}",
+        f"input tokens: {cost['input_tokens']}",
+        f"output tokens: {cost['output_tokens']}",
+        f"actual cost USD: {cost['actual_usd']:.4f} (tokens {cost['token_usd']:.4f} + "
+        f"search fee {cost['search_fee_usd']:.4f})",
+        f"cost per question USD: {cost['actual_usd'] / n if n else 0.0:.4f}",
+        f"projected full-set cost USD: {projected:.2f} "
+        f"({full_counts['market']} market x {_fmt_mean(means['market'])} + "
+        f"{full_counts['dataset']} dataset x {_fmt_mean(means['dataset'])})",
+        f"pause_turn stops: {n_pause}",
+        f"failures: {len(failure_reasons)}",
+    ]
+    return lines
+
+
+def _fmt_mean(m: float | None) -> str:
+    return f"${m:.4f}" if m is not None else "overall mean"
+
+
+def cmd_search(args: argparse.Namespace) -> None:
+    try:
+        due_date = dt.date.fromisoformat(args.date)
+    except ValueError:
+        print(
+            f"REFUSED: --date {args.date!r} is not a valid ISO date (expected YYYY-MM-DD)",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    _check_anon_org(args.anon_org)
+    anon_slug = _derive_anon_slug(args.anon_org, args.anon_slug)
+    if args.max_searches < 1:
+        print("REFUSED: --max-searches must be at least 1", file=sys.stderr)
+        sys.exit(2)
+    pilot = args.pilot
+    if pilot is not None and pilot < 1:
+        print("REFUSED: --pilot K needs K >= 1", file=sys.stderr)
+        sys.exit(2)
+    if pilot is None:
+        try:
+            search_mod.check_live_date(args.date)
+        except ValueError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            sys.exit(2)
+    model = get_model(args.model)
+    try:
+        model.allowed_for_backtest(due_date)
+    except CutoffUnknownError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        sys.exit(2)
+
+    qset = load_question_set(args.date)
+    all_rows, stats = normalize_question_set(qset)
+    print(
+        f"{args.date}: {stats.n_market_questions} market Q, {stats.n_dataset_questions} dataset Q, "
+        f"{stats.n_combo_dropped} combo dropped"
+    )
+    rows = search_mod.pilot_rows(all_rows, pilot, args.seed) if pilot else all_rows
+
+    est = search_mod.estimate_search_cost(rows, model, args.max_searches, not args.no_batch)
+    print(f"Ceiling: {est.n_calls} calls, ${est.ceiling_usd:.4f} (includes search fee and results)")
+    try:
+        enforce_cap(est, args.max_usd)
+    except CostCapExceededError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        sys.exit(2)
+
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    kind = "search-pilot" if pilot else "search"
+    run_dir = RUNS_DIR / f"{ts}-{kind}-{args.date}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    specs = build_call_specs(rows)
+    outcome = _run_search_forecast(model, specs, args, run_dir)
+    _write_raw_responses(
+        run_dir / "raw_responses.json", outcome, args.dry_run, args.model, args.date
+    )
+    (run_dir / "search_log.json").write_text(json.dumps(outcome.search_log, indent=2))
+    raw_by_qid, n_failures, failure_reasons = pipeline.forecast_specs(
+        specs, outcome.texts, outcome.errors
+    )
+    rate = _failure_rate(n_failures, len(specs))
+    cost = search_mod.actual_search_cost(outcome.usage, model, use_batch=not args.no_batch)
+    (run_dir / "usage.json").write_text(
+        json.dumps(
+            {
+                "ceiling_usd": est.ceiling_usd,
+                "input_tokens": cost["input_tokens"],
+                "output_tokens": cost["output_tokens"],
+                "web_search_requests": cost["web_search_requests"],
+                "token_usd": cost["token_usd"],
+                "search_fee_usd": cost["search_fee_usd"],
+                "actual_usd": cost["actual_usd"],
+                "dry_run": args.dry_run,
+                "pilot": bool(pilot),
+            },
+            indent=2,
+        )
+    )
+    print(f"Parse/stop-reason failures: {n_failures} ({rate:.1%})")
+
+    if pilot:
+        if failure_reasons:
+            _write_failures_json(run_dir / "failures.json", specs, failure_reasons, outcome)
+        lines = _pilot_report(args, model, all_rows, specs, outcome, failure_reasons, cost, run_dir)
+        _write_report(run_dir, lines)
+        print("\n".join(lines))
+        print(f"Pilot: no forecast file and no history entry written; artifacts in {run_dir}")
+        return
+
+    if rate > MAX_FAILURE_RATE and not args.allow_failures:
+        _write_failures_json(run_dir / "failures.json", specs, failure_reasons, outcome)
+        print(
+            f"REFUSED: mass failure ({n_failures}/{len(specs)} = {rate:.1%} > "
+            f"{MAX_FAILURE_RATE:.0%}); see {run_dir}/failures.json; pass --allow-failures to "
+            "write all-0.5-imputed files anyway",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    expected_market_ids = {r.id for r in rows if r.kind == "market"}
+    expected_dataset_question_dates: dict[str, set[str]] = {}
+    for r in rows:
+        if r.kind == "dataset":
+            expected_dataset_question_dates.setdefault(r.id, set()).add(r.resolution_date)
+
+    out_dir = (OUT_DIR / DRYRUN_OUT_SUBDIR if args.dry_run else OUT_DIR) / SEARCH_OUT_SUBDIR
+    frows = [
+        writer.ForecastRow(
+            id=row.id, source=row.source,
+            forecast=raw_by_qid[row.id][row.resolution_date],
+            resolution_date=row.resolution_date, reasoning="search arm",
+        )
+        for row in rows
+    ]
+    path = out_dir / writer.filename_for(args.date, args.anon_org, "search", anon_slug)
+    _guard_dry_run_path(path, args.dry_run)
+    writer.write_forecast_file(
+        path, args.anon_org, args.model, "search",
+        qset.get("question_set", f"{args.date}-llm.json"),
+        frows, expected_market_ids, expected_dataset_question_dates, args.anon_org,
+    )
+    writer.validate_file(path, expected_market_ids, expected_dataset_question_dates)
+    print(
+        f"Wrote + validated {path} (organization={args.anon_org!r}, "
+        f"model_organization={args.anon_org!r})"
+    )
+
+    # Search forecasts go to their own history file, never runs/history.jsonl (the raw arm's
+    # Platt training pool).
+    history_path = SEARCH_DRYRUN_HISTORY_PATH if args.dry_run else SEARCH_HISTORY_PATH
+    pipeline.append_history(
+        history_path,
+        [
+            pipeline.HistoryEntry(
+                due_date=args.date, id=row.id, source=row.source, kind=row.kind,
+                resolution_date=row.resolution_date,
+                raw_p=raw_by_qid[row.id][row.resolution_date], model_id=args.model,
+            )
+            for row in rows
+        ],
+    )
+    print(json.dumps({"search": str(path)}, indent=2))
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
     path = Path(args.file)
     data = json.loads(path.read_text())
@@ -796,7 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", required=True)
     sp.add_argument("--date", required=True)
     sp.add_argument("--org", required=True)
-    sp.add_argument("--public-arm", choices=sorted(writer.ARM_FILE_NUMBER), default="raw",
+    sp.add_argument("--public-arm", choices=sorted(LIVE_ARMS), default="raw",
                     help="the one arm whose file is public (organization=--org, model_organization=Anthropic); default raw")
     sp.add_argument("--anon-org", default=None,
                     help="REQUIRED: organization AND model_organization for the two non-public arms, e.g. 'Anonymous 999'")
@@ -810,6 +1032,25 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--resume-batch", default=None, help="an existing batch id to resume/poll instead of creating a new one")
     sp.add_argument("--from-raw", default=None, metavar="RUN_DIR", help="re-score from RUN_DIR/raw_responses.json (a prior live run) instead of calling the model")
     sp.set_defaults(func=cmd_live)
+
+    sp = sub.add_parser("search", help="web-search arm for a live round (file number 2, out/search/)")
+    sp.add_argument("--model", default="claude-opus-5-5")
+    sp.add_argument("--date", required=True)
+    sp.add_argument("--anon-org", default=None,
+                    help="REQUIRED: organization AND model_organization for the file, e.g. 'Anonymous 999'")
+    sp.add_argument("--anon-slug", default=None,
+                    help="filename slug, [A-Za-z0-9_-]+ (default: FRI's anonymous-N for --anon-org 'Anonymous N')")
+    sp.add_argument("--max-usd", type=float, required=True)
+    sp.add_argument("--max-searches", type=int, default=search_mod.DEFAULT_MAX_SEARCHES,
+                    help="web searches allowed per question (the tool's max_uses)")
+    sp.add_argument("--pilot", type=int, default=None, metavar="K",
+                    help="cost pilot on K questions, any date; writes no forecast file and no history")
+    sp.add_argument("--seed", type=int, default=42)
+    sp.add_argument("--no-batch", action="store_true")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--allow-failures", action="store_true")
+    sp.add_argument("--resume-batch", default=None, help="an existing batch id to resume/poll instead of creating a new one")
+    sp.set_defaults(func=cmd_search)
 
     sp = sub.add_parser("validate")
     sp.add_argument("file")

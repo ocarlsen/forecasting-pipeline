@@ -15,7 +15,8 @@ from pathlib import Path
 
 MIN_COVERAGE = 0.95
 MODEL_ORGANIZATION = "Anthropic"
-ARM_FILE_NUMBER = {"raw": 1, "control": 2, "platt": 3}
+# `search` is the web-search arm (`fbe search`); it takes the control slot, number 2.
+ARM_FILE_NUMBER = {"raw": 1, "control": 2, "platt": 3, "search": 2}
 FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.([A-Za-z0-9_-]+)\.([123])\.json$")
 
 
