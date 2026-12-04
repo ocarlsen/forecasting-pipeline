@@ -24,9 +24,11 @@ fbe live --model claude-haiku-4-5 --date 2026-11-08 \
          --max-usd 60                                        # writes out/<date>.ocarlsen.1.json (public raw)
                                                              # + out/<date>.anonymous-999.{2,3}.json
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
-           --max-usd 100 --pilot 10                         # cost pilot, any date, no forecast file
+           --max-usd 10 --pilot 10                          # cost pilot, any date, no forecast file
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
-           --max-usd 100                                    # due date only; writes out/search/<date>.anonymous-999.2.json
+           --max-usd 130                                    # due date only; writes out/search/<date>.anonymous-999.2.json
+                                                            # 130 is above the batch ceiling of a 250+250 Opus 5.5 round
+                                                            # (~$120 plus base input; ~$235 with --no-batch)
 fbe validate out/2026-11-08.ocarlsen.1.json
 ```
 
@@ -131,6 +133,13 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   input rate (batch-discounted when batching). The actual cost adds $0.01 per
   `web_search_requests` reported in the response usage. `usage.json` records searches and the
   search fee separately.
+- **Zero searches.** A non-pilot run prints total searches, the number of questions with zero
+  searches and the number of search tool errors, and refuses to write the file if the whole run
+  made no search (unless `--allow-failures`).
+- **Re-scoring and resuming.** The search run dir's `raw_responses.json` carries `"arm": "search"`
+  and `fbe live --from-raw` refuses it. `fbe search` has no `--from-raw`. `--resume-batch` on
+  either command accepts any batch id and the API does not say which command created it, so
+  resume only a batch id taken from that command's own run dir (`batch_id.txt`).
 - **Failures.** The answer is read from the final text block. A `pause_turn` stop means the turn
   did not finish and is counted as a failure; this version does not continue it. `refusal` and
   `max_tokens` are failures as on `live`. An error object in a search result is logged in

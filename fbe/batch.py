@@ -66,7 +66,9 @@ def _usage_dict(message) -> dict[str, int]:
     return out
 
 
-def _record_message(outcome: BatchOutcome, qid: str, message, server_tools: bool) -> None:
+def _record_message(
+    outcome: BatchOutcome, qid: str, message, server_tools: bool, from_batch: bool = True
+) -> None:
     """Fold one successful response into the outcome (stop reason, usage, text or error)."""
     stop_reason = getattr(message, "stop_reason", None)
     outcome.stop_reasons[qid] = stop_reason
@@ -81,7 +83,9 @@ def _record_message(outcome: BatchOutcome, qid: str, message, server_tools: bool
         return
     text = extract_final_text(message) if server_tools else extract_text(message)
     if text is None:
-        outcome.errors[qid] = "succeeded but no text block"
+        outcome.errors[qid] = (
+            "succeeded but no text block" if from_batch else "no text block in response"
+        )
     else:
         outcome.texts[qid] = text
 
@@ -219,5 +223,5 @@ def run_sync(
         except Exception as e:  # noqa: BLE001 -- recorded as a per-question failure, not raised
             outcome.errors[spec.qid] = f"{type(e).__name__}: {e}"
             continue
-        _record_message(outcome, spec.qid, resp, server_tools)
+        _record_message(outcome, spec.qid, resp, server_tools, from_batch=False)
     return outcome

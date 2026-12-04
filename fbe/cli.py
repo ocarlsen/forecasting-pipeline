@@ -180,10 +180,14 @@ def _guard_dry_run_path(path: Path, dry_run: bool) -> None:
         )
 
 
-def _write_raw_responses(path: Path, outcome, dry_run: bool, model_id: str, due_date: str) -> None:
+def _write_raw_responses(
+    path: Path, outcome, dry_run: bool, model_id: str, due_date: str, arm: str | None = None
+) -> None:
+    """`arm` is recorded only for a non-live arm ("search"); a missing key means a live run."""
     path.write_text(
         json.dumps(
             {
+                **({"arm": arm} if arm else {}),
                 "dry_run": dry_run,
                 "model_id": model_id,
                 "due_date": due_date,
@@ -206,6 +210,14 @@ def _load_raw_outcome(
     data = json.loads(path.read_text())
     if not all(k in data for k in ("dry_run", "model_id", "due_date")):
         raise SystemExit(f"REFUSED: {path} is missing provenance (dry_run, model_id, due_date)")
+    arm = data.get("arm", "live")  # no key = an old live run dir
+    if arm != "live":
+        print(
+            f"REFUSED: {path} is a {arm!r} arm run, not a live run; re-scoring it as live "
+            "would write its forecasts into the raw file and the Platt history",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if data["dry_run"] and not dry_run:
         raise SystemExit(
             f"REFUSED: {path} holds stub replies from a --dry-run; re-score it only with --dry-run"
@@ -773,7 +785,7 @@ def _run_search_forecast(
 
 
 def _pilot_report(
-    args, model, rows, pilot_specs, outcome, failure_reasons, cost, run_dir
+    args, model, rows, pilot_specs, outcome, failure_reasons, cost
 ) -> list[str]:
     use_batch = not args.no_batch
     n = len(pilot_specs)
@@ -789,6 +801,20 @@ def _pilot_report(
         full_counts[s.kind] += 1
     projected, means = search_mod.project_full_cost(per_q, kind_by_qid, full_counts)
     n_search = cost["web_search_requests"]
+    over = []
+    max_in, max_in_allow = 0, 0
+    for s in pilot_specs:
+        used = outcome.usage.get(s.qid, {}).get("input_tokens", 0)
+        allow = search_mod.input_allowance(s, args.max_searches)
+        if used > max_in:
+            max_in, max_in_allow = used, allow
+        if used > allow:
+            over.append(s.qid)
+    max_in_line = (
+        f"max per-question input tokens: {max_in} (ceiling assumed {max_in_allow} for that "
+        f"call: base input + {args.max_searches} x {search_mod.SEARCH_RESULT_TOKENS_PER_SEARCH})"
+        + (f"; EXCEEDED the allowance on {len(over)} question(s): {over}" if over else "")
+    )
     lines = [
         f"# Search pilot {args.date} ({'dry run' if args.dry_run else 'live'})",
         f"model: {args.model}; max searches per question: {args.max_searches}; "
@@ -798,6 +824,7 @@ def _pilot_report(
         f"total searches: {n_search}",
         f"searches per question: {n_search / n if n else 0.0:.2f}",
         f"input tokens: {cost['input_tokens']}",
+        max_in_line,
         f"output tokens: {cost['output_tokens']}",
         f"actual cost USD: {cost['actual_usd']:.4f} (tokens {cost['token_usd']:.4f} + "
         f"search fee {cost['search_fee_usd']:.4f})",
@@ -870,7 +897,7 @@ def cmd_search(args: argparse.Namespace) -> None:
     specs = build_call_specs(rows)
     outcome = _run_search_forecast(model, specs, args, run_dir)
     _write_raw_responses(
-        run_dir / "raw_responses.json", outcome, args.dry_run, args.model, args.date
+        run_dir / "raw_responses.json", outcome, args.dry_run, args.model, args.date, arm="search"
     )
     (run_dir / "search_log.json").write_text(json.dumps(outcome.search_log, indent=2))
     raw_by_qid, n_failures, failure_reasons = pipeline.forecast_specs(
@@ -895,11 +922,19 @@ def cmd_search(args: argparse.Namespace) -> None:
         )
     )
     print(f"Parse/stop-reason failures: {n_failures} ({rate:.1%})")
+    zero_search_qs = sum(
+        1 for s in specs if search_mod.search_count(outcome.usage.get(s.qid, {})) == 0
+    )
+    n_search_errors = sum(len(v.get("errors", [])) for v in outcome.search_log.values())
+    print(
+        f"Searches: {cost['web_search_requests']} total; {zero_search_qs} of {len(specs)} "
+        f"questions with zero searches; {n_search_errors} search tool errors"
+    )
 
     if pilot:
         if failure_reasons:
             _write_failures_json(run_dir / "failures.json", specs, failure_reasons, outcome)
-        lines = _pilot_report(args, model, all_rows, specs, outcome, failure_reasons, cost, run_dir)
+        lines = _pilot_report(args, model, all_rows, specs, outcome, failure_reasons, cost)
         _write_report(run_dir, lines)
         print("\n".join(lines))
         print(f"Pilot: no forecast file and no history entry written; artifacts in {run_dir}")
@@ -911,6 +946,14 @@ def cmd_search(args: argparse.Namespace) -> None:
             f"REFUSED: mass failure ({n_failures}/{len(specs)} = {rate:.1%} > "
             f"{MAX_FAILURE_RATE:.0%}); see {run_dir}/failures.json; pass --allow-failures to "
             "write all-0.5-imputed files anyway",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    if cost["web_search_requests"] == 0 and not args.dry_run and not args.allow_failures:
+        print(
+            "REFUSED: no web search happened in the whole run, so this would be a plain "
+            "no-search file labelled (search); pass --allow-failures to write it anyway",
             file=sys.stderr,
         )
         sys.exit(2)

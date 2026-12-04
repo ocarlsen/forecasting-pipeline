@@ -366,3 +366,90 @@ def test_only_web_search_tool_use_is_logged_and_code_results_ignored():
     log = search.extract_search_log(_msg(blocks))
     assert log["queries"] == ["real"] and log["errors"] == []
     assert search.extract_final_text(_msg(blocks)) == '{"probability": 0.2, "reasoning": "r"}'
+
+
+def test_live_from_raw_refuses_a_search_run_and_writes_nothing(capsys):
+    cli.cmd_search(_args())
+    run = next(cli.RUNS_DIR.glob("*-search-2*"))
+    assert json.loads((run / "raw_responses.json").read_text())["arm"] == "search"
+    live = Namespace(
+        model=MODEL, date=DATE, org="Owen Carlsen", max_usd=1000.0, seed=1, no_batch=False,
+        dry_run=True, allow_failures=False, resume_batch=None, from_raw=str(run),
+        public_arm="raw", anon_org=ANON, anon_slug=None,
+    )
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_live(live)
+    assert e.value.code == 2 and "REFUSED" in capsys.readouterr().err
+    assert not (cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR / f"{DATE}.OwenCarlsen.1.json").exists()
+    assert not (cli.RUNS_DIR / "history.dryrun.jsonl").exists()
+    after = sorted(str(p) for p in cli.RUNS_DIR.rglob("*")) + sorted(str(p) for p in cli.OUT_DIR.rglob("*"))
+    assert [p for p in after if "-live-" in p or p.endswith("history.jsonl")] == []
+
+
+def test_old_run_dir_without_arm_still_loads(tmp_path):
+    d = tmp_path / "r"
+    d.mkdir()
+    (d / "raw_responses.json").write_text(json.dumps(
+        {"dry_run": True, "model_id": MODEL, "due_date": DATE, "texts": {"a": "t"}}))
+    assert cli._load_raw_outcome(d, True, MODEL, DATE).texts == {"a": "t"}
+
+
+def test_search_parser_has_no_from_raw():
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["search", "--date", DATE, "--anon-org", ANON,
+                                       "--max-usd", "1", "--from-raw", "x"])
+
+
+def _real_run(monkeypatch, searches):
+    rows, _ = normalize_question_set(json.loads(
+        (__import__("pathlib").Path(__file__).parent / "fixtures" / "question_set_sample.json").read_text()))
+    by_prompt = {build_prompt(s): s for s in build_call_specs(rows)}
+
+    class C:
+        class messages:
+            @staticmethod
+            def create(**params):
+                from fbe.forecast import stub_response_text
+                spec = by_prompt[params["messages"][0]["content"]]
+                return _msg(_blocks(final=stub_response_text(spec)), searches=searches)
+
+    monkeypatch.setattr(cli, "_get_client", lambda: C)
+
+
+def test_zero_searches_refuses_unless_allow_failures(monkeypatch, capsys):
+    _real_run(monkeypatch, searches=0)
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_search(_args(dry_run=False, no_batch=True))
+    assert e.value.code == 2 and "no web search" in capsys.readouterr().err
+    assert not (cli.OUT_DIR / "search").exists()
+    assert not (cli.RUNS_DIR / "history_search.jsonl").exists()
+    cli.cmd_search(_args(dry_run=False, no_batch=True, allow_failures=True))
+    assert (cli.OUT_DIR / "search" / f"{DATE}.anonymous-999.2.json").exists()
+
+
+def test_non_pilot_prints_search_summary(monkeypatch, capsys):
+    _real_run(monkeypatch, searches=1)
+    cli.cmd_search(_args(dry_run=False, no_batch=True))
+    out = capsys.readouterr().out
+    assert "questions with zero searches" in out and "search tool errors" in out
+
+
+def test_pilot_report_prints_max_input_and_allowance(monkeypatch, capsys):
+    _real_run(monkeypatch, searches=1)
+    cli.cmd_search(_args(dry_run=False, no_batch=True, pilot=2))
+    out = capsys.readouterr().out
+    assert "max per-question input tokens: 100" in out and "ceiling assumed" in out
+    assert "EXCEEDED" not in out
+
+
+def test_input_allowance_flags_exceeded(specs):
+    _, sp = specs
+    assert search.input_allowance(sp[0], 2) > 2 * search.SEARCH_RESULT_TOKENS_PER_SEARCH
+
+
+def test_pilot_flags_input_over_allowance(monkeypatch, capsys):
+    _real_run(monkeypatch, searches=1)
+    orig = batch_mod._usage_dict
+    monkeypatch.setattr(batch_mod, "_usage_dict", lambda m: {**orig(m), "input_tokens": 10_000_000})
+    cli.cmd_search(_args(dry_run=False, no_batch=True, pilot=2))
+    assert "EXCEEDED the allowance" in capsys.readouterr().out

@@ -12,7 +12,7 @@ import datetime as dt
 import math
 import random
 
-from fbe.cost import CostEstimate, estimate_cost
+from fbe.cost import CHARS_PER_TOKEN, CostEstimate, _input_chars, estimate_cost
 from fbe.data import NormalizedRow
 from fbe.forecast import CallSpec, build_prompt, build_request_params
 from fbe.models import ModelSpec
@@ -137,6 +137,13 @@ def estimate_search_cost(
         ceiling_input_tokens=base.ceiling_input_tokens + extra_tokens,
         ceiling_usd=base.ceiling_usd + extra_usd,
     )
+
+
+def input_allowance(spec: CallSpec, max_searches: int) -> int:
+    """Per-call input tokens the cost ceiling assumes: the base estimate plus the search-result
+    allowance."""
+    base = int(_input_chars(spec) / CHARS_PER_TOKEN) + 1
+    return base + max_searches * SEARCH_RESULT_TOKENS_PER_SEARCH
 
 
 def search_count(usage_one: dict) -> int:
