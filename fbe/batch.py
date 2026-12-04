@@ -21,6 +21,9 @@ from fbe.models import ModelSpec
 # stop_reason values on an otherwise "succeeded" result that mean the reply is NOT usable --
 # the model either ran out of room (thinking starved the JSON answer) or refused outright.
 FAILURE_STOP_REASONS = {"max_tokens", "refusal"}
+# With server tools (web search) a `pause_turn` means the turn did not finish. This version does
+# not continue it, so it is a failure.
+SERVER_TOOL_FAILURE_STOP_REASONS = FAILURE_STOP_REASONS | {"pause_turn"}
 
 
 @dataclass
@@ -30,7 +33,8 @@ class BatchOutcome:
     stop_reasons: dict[str, str | None] = field(default_factory=dict)  # qid -> stop_reason seen
     usage: dict[str, dict[str, int]] = field(
         default_factory=dict
-    )  # qid -> {"input_tokens":.., "output_tokens":..}
+    )  # qid -> {"input_tokens":.., "output_tokens":.. [, "web_search_requests":..]}
+    search_log: dict[str, dict] = field(default_factory=dict)  # qid -> queries/results/errors
 
 
 def build_custom_id_map(specs: list[CallSpec]) -> dict[str, str]:
@@ -50,14 +54,57 @@ def _usage_dict(message) -> dict[str, int]:
     usage = getattr(message, "usage", None)
     if usage is None:
         return {}
-    return {
+    out = {
         "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
         "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
     }
+    # Present only when the response reports server tool use, so non-search callers see the
+    # same two keys as before.
+    stu = getattr(usage, "server_tool_use", None)
+    if stu is not None:
+        out["web_search_requests"] = int(getattr(stu, "web_search_requests", 0) or 0)
+    return out
+
+
+def _used_server_tools(message) -> bool:
+    for block in getattr(message, "content", None) or []:
+        if getattr(block, "type", None) == "server_tool_use":
+            return True
+    stu = getattr(getattr(message, "usage", None), "server_tool_use", None)
+    return int(getattr(stu, "web_search_requests", 0) or 0) > 0
+
+
+def _record_message(
+    outcome: BatchOutcome, qid: str, message, server_tools: bool, from_batch: bool = True
+) -> None:
+    """Fold one successful response into the outcome (stop reason, usage, text or error)."""
+    stop_reason = getattr(message, "stop_reason", None)
+    outcome.stop_reasons[qid] = stop_reason
+    outcome.usage[qid] = _usage_dict(message)
+    if server_tools:
+        from fbe.search import extract_final_text, extract_search_log
+
+        outcome.search_log[qid] = extract_search_log(message)
+    if not server_tools and _used_server_tools(message):
+        # A search batch resumed by a non-search command: never read its answers as non-search.
+        outcome.errors[qid] = "server tool use in a non-search batch"
+        return
+    failing = SERVER_TOOL_FAILURE_STOP_REASONS if server_tools else FAILURE_STOP_REASONS
+    if stop_reason in failing:
+        outcome.errors[qid] = f"stop_reason={stop_reason}"
+        return
+    text = extract_final_text(message) if server_tools else extract_text(message)
+    if text is None:
+        outcome.errors[qid] = (
+            "succeeded but no text block" if from_batch else "no text block in response"
+        )
+    else:
+        outcome.texts[qid] = text
 
 
 def results_to_outcome(
-    results, expected_ids: set[str], custom_id_to_qid: dict[str, str]
+    results, expected_ids: set[str], custom_id_to_qid: dict[str, str],
+    server_tools: bool = False,
 ) -> BatchOutcome:
     """Build a BatchOutcome from a batch `results()` iterable, keyed by the REAL qid
     (recovered via `custom_id_to_qid`), regardless of the order results arrive in.
@@ -74,18 +121,7 @@ def results_to_outcome(
         seen.add(qid)
         rtype = r.result.type
         if rtype == "succeeded":
-            message = r.result.message
-            stop_reason = getattr(message, "stop_reason", None)
-            outcome.stop_reasons[qid] = stop_reason
-            outcome.usage[qid] = _usage_dict(message)
-            if stop_reason in FAILURE_STOP_REASONS:
-                outcome.errors[qid] = f"stop_reason={stop_reason}"
-                continue
-            text = extract_text(message)
-            if text is None:
-                outcome.errors[qid] = "succeeded but no text block"
-            else:
-                outcome.texts[qid] = text
+            _record_message(outcome, qid, r.result.message, server_tools)
         else:
             outcome.stop_reasons[qid] = None
             outcome.errors[qid] = f"batch result type={rtype}"
@@ -101,7 +137,9 @@ def run_stub(specs: list[CallSpec], seed: int = 0) -> BatchOutcome:
     return BatchOutcome(texts=texts)
 
 
-def create_batch_requests(specs: list[CallSpec], model: ModelSpec):
+def create_batch_requests(
+    specs: list[CallSpec], model: ModelSpec, build_params=build_request_params
+):
     """Returns (requests, custom_id_to_qid). `custom_id` is always the synthetic `q00000`
     form -- never the raw question id (see module docstring)."""
     from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
@@ -112,7 +150,7 @@ def create_batch_requests(specs: list[CallSpec], model: ModelSpec):
     reqs = []
     for custom_id, qid in id_map.items():
         spec = spec_by_qid[qid]
-        params = build_request_params(spec, model)
+        params = build_params(spec, model)
         reqs.append(Request(custom_id=custom_id, params=MessageCreateParamsNonStreaming(**params)))
     return reqs, id_map
 
@@ -132,8 +170,10 @@ def run_batch(
     poll_interval_s: float = 15.0,
     max_wait_s: float = 24 * 3600,
     run_dir: Path | None = None,
+    build_params=build_request_params,
+    server_tools: bool = False,
 ) -> BatchOutcome:
-    reqs, id_map = create_batch_requests(specs, model)
+    reqs, id_map = create_batch_requests(specs, model, build_params)
     batch = client.messages.batches.create(requests=reqs)
     # Persist the batch id BEFORE polling -- a crash/kill mid-poll must never lose the only
     # record of a batch that's already been billed and is running on Anthropic's servers.
@@ -152,7 +192,7 @@ def run_batch(
                 f"--resume-batch {batch.id}"
             )
     results = client.messages.batches.results(batch.id)
-    return results_to_outcome(results, {s.qid for s in specs}, id_map)
+    return results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
 
 
 def run_batch_resume(
@@ -162,6 +202,7 @@ def run_batch_resume(
     poll_interval_s: float = 15.0,
     max_wait_s: float = 24 * 3600,
     run_dir: Path | None = None,
+    server_tools: bool = False,
 ) -> BatchOutcome:
     """Resume polling/fetching an already-created batch (`--resume-batch ID`). `specs` must be
     rebuilt from the SAME question set/order as the original run -- custom_id assignment is
@@ -178,28 +219,21 @@ def run_batch_resume(
         if waited > max_wait_s:
             raise TimeoutError(f"batch {batch_id} did not end within {max_wait_s}s")
     results = client.messages.batches.results(batch_id)
-    return results_to_outcome(results, {s.qid for s in specs}, id_map)
+    return results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
 
 
-def run_sync(client, specs: list[CallSpec], model: ModelSpec) -> BatchOutcome:
+def run_sync(
+    client, specs: list[CallSpec], model: ModelSpec, build_params=build_request_params,
+    server_tools: bool = False,
+) -> BatchOutcome:
     """Synchronous fallback -- one messages.create() per question, no batch discount."""
     outcome = BatchOutcome()
     for spec in specs:
-        params = build_request_params(spec, model)
+        params = build_params(spec, model)
         try:
             resp = client.messages.create(**params)
         except Exception as e:  # noqa: BLE001 -- recorded as a per-question failure, not raised
             outcome.errors[spec.qid] = f"{type(e).__name__}: {e}"
             continue
-        stop_reason = getattr(resp, "stop_reason", None)
-        outcome.stop_reasons[spec.qid] = stop_reason
-        outcome.usage[spec.qid] = _usage_dict(resp)
-        if stop_reason in FAILURE_STOP_REASONS:
-            outcome.errors[spec.qid] = f"stop_reason={stop_reason}"
-            continue
-        text = extract_text(resp)
-        if text is None:
-            outcome.errors[spec.qid] = "no text block in response"
-        else:
-            outcome.texts[spec.qid] = text
+        _record_message(outcome, spec.qid, resp, server_tools, from_batch=False)
     return outcome

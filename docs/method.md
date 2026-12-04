@@ -61,8 +61,20 @@ is refused rather than guessed at.
 
 Cutoffs were read from those pages on 2026-10-27.
 
+## The search arm
+
+`fbe search` adds a web-search arm to live rounds only. It uses the `raw` arm's model, prompt and
+output schema, with Anthropic's server-side web search tool on and system instructions that say
+the model may search. It runs at medium effort (raw runs at the model's default, low for Opus 5.5, at which the model skipped the search in smoke calls), so the two arms differ in effort as well as search. It is not calibrated: its probability is the model's own, like `raw`.
+
+A backtest cannot measure it. Search on a past date can see the outcomes, so the arm is refused
+unless the date is today in UTC, when the round's set has just been published and the outcomes
+do not exist yet. Its forecasts go to `runs/history_search.jsonl` and never enter
+`runs/history.jsonl`, which is the `raw` arm's Platt training pool. Its file takes number 2, the
+control slot, in a separate `out/search/` directory.
+
 ## No web access
 
 The forecast prompt gives the model the question, background, resolution criteria, the freeze
-value with its explanation and date, and the due date. It has no web tools. A backtest with live
-search would leak outcomes.
+value with its explanation and date, and the due date. It has no web tools in `raw`, `control`, `platt` and every backtest. A backtest with live
+search would leak outcomes. Only the live-only search arm above has a tool.

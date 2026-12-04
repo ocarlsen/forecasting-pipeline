@@ -1,7 +1,8 @@
-"""Write and validate the three forecast files (raw / control / platt).
+"""Write and validate the forecast files (raw / control / platt, plus the live-only search arm).
 
 Filename: `<due_date>.<slug>.<n>.json`, n in {1,2,3} for raw/control/platt
-respectively; the slug is the organization's (or, for an anonymous arm, `anonymous-N`). `model` field is `"<model-id> (raw|control|platt)"`. Each file must be
+respectively, and the search arm (`fbe search`) is file number 2, replacing control for that
+round; the slug is the organization's (or, for an anonymous arm, `anonymous-N`). `model` field is `"<model-id> (raw|control|platt)"`. Each file must be
 >=95% covered for BOTH market and dataset questions (a dataset question counts covered
 only when every one of its resolution_dates has a row) or writing refuses.
 """
@@ -15,7 +16,8 @@ from pathlib import Path
 
 MIN_COVERAGE = 0.95
 MODEL_ORGANIZATION = "Anthropic"
-ARM_FILE_NUMBER = {"raw": 1, "control": 2, "platt": 3}
+# `search` is the web-search arm (`fbe search`); it takes the control slot, number 2.
+ARM_FILE_NUMBER = {"raw": 1, "control": 2, "platt": 3, "search": 2}
 FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.([A-Za-z0-9_-]+)\.([123])\.json$")
 
 

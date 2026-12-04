@@ -23,6 +23,12 @@ fbe live --model claude-haiku-4-5 --date 2026-11-08 \
          --org ocarlsen --anon-org "Anonymous 999" \
          --max-usd 60                                        # writes out/<date>.ocarlsen.1.json (public raw)
                                                              # + out/<date>.anonymous-999.{2,3}.json
+fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
+           --max-usd 10 --pilot 10                          # cost pilot, any date, no forecast file
+fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
+           --max-usd 130                                    # due date only; writes out/search/<date>.anonymous-999.2.json
+                                                            # 130 is above the batch ceiling of a 250+250 Opus 5.5 round
+                                                            # (~$120 plus base input; ~$235 with --no-batch)
 fbe validate out/2026-11-08.ocarlsen.1.json
 ```
 
@@ -33,6 +39,7 @@ fbe validate out/2026-11-08.ocarlsen.1.json
 | `fbe backtest` | `--models` (comma-separated ids), `--max-usd` | `--sets`, `--sample N`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures` |
 | `fbe pick` | `--run` (a backtest run dir) | `--seed` (default 7; shuffles the A/B/C labels) |
 | `fbe live` | `--model`, `--date`, `--org`, `--anon-org`, `--max-usd` | `--public-arm` (default `raw`), `--anon-slug SLUG`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--from-raw RUN_DIR` |
+| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID` |
 | `fbe validate` | `FILE` | |
 
 `plan` takes `--model`; `backtest` takes `--models`. Both accept a comma-separated list.
@@ -105,6 +112,44 @@ writes to `runs/history.dryrun.jsonl` the same way, so a rehearsal never pollute
 4. Submit the three files. `model` cannot change after posting, so pick it first with
    `fbe backtest` (all candidates, same sets) and then `fbe pick --run <that run dir>`. `pick`
    only reads recorded scores; it never calls a model.
+
+## The search arm
+
+`fbe search` forecasts one live round with the same prompt and schema as `raw` plus the
+`web_search_20260209` tool, with `--max-searches` (default 2) as the tool's `max_uses` per
+question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
+
+- **Date guard.** A run without `--pilot` is refused unless `--date` is today's date in UTC. A
+  live round publishes its set at 0:00 UTC on the due date and forecasts are due at 23:59:59 UTC
+  the same day, so any other date would let search see outcomes.
+- **Pilot.** `--pilot K` takes K questions (about half market and half dataset, chosen with
+  `--seed`) on any date. It writes no forecast file and no history entry. It writes the raw
+  responses, `usage.json`, `search_log.json` and `report.md` to the run dir, and prints the
+  question count, total searches, searches per question, tokens, actual cost, cost per question,
+  the projected cost of the full set (market and dataset scaled separately), the number of
+  `pause_turn` stops and the number of failures.
+- **Cost ceiling.** `--max-usd` gates the token ceiling plus, per call, `--max-searches` times
+  $0.01 plus an allowance of 30,000 search-result input tokens per allowed search at the model's
+  input rate (batch-discounted when batching). The actual cost adds $0.01 per
+  `web_search_requests` reported in the response usage. `usage.json` records searches and the
+  search fee separately.
+- **Zero searches.** A non-pilot run prints total searches, the number of questions with zero
+  searches and the number of search tool errors, and refuses to write the file if the whole run
+  made no search (unless `--allow-failures`).
+- **Re-scoring and resuming.** The search run dir's `raw_responses.json` carries `"arm": "search"`
+  and `fbe live --from-raw` refuses it. `fbe search` has no `--from-raw`. `--resume-batch` should take a batch id from that command's own run dir
+  (`batch_id.txt`). `fbe live` refuses a search batch's results: any reply with a server tool use
+  counts as a failure, so the mass-failure refusal stops it before any file or history write.
+- **Failures.** The answer is read from the final text block. A `pause_turn` stop means the turn
+  did not finish and is counted as a failure; this version does not continue it. `refusal` and
+  `max_tokens` are failures as on `live`. An error object in a search result is logged in
+  `search_log.json`, not raised. The 2% mass-failure refusal applies.
+- **Output.** One file, arm `search`, `model` `"<model-id> (search)"`, file number 2, with
+  `--anon-org` as both `organization` and `model_organization`. It goes to `out/search/` (or
+  `out/dryrun/search/` under `--dry-run`) so it can never overwrite the control file `fbe live`
+  writes in `out/`. Its forecasts are appended to `runs/history_search.jsonl`, never to
+  `runs/history.jsonl`. `search_log.json` holds each question's queries and result URLs with
+  `page_age` when present.
 
 ## Output files
 

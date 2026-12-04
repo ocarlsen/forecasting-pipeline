@@ -8,6 +8,7 @@
 - `fbe/forecast.py`: prompt, structured-output schema and response parsing. One call per
   question; a dataset question's call covers every one of its resolution dates at once.
 - `fbe/batch.py`: Message Batches API path (default) with a synchronous fallback.
+- `fbe/search.py`: the live-only web-search arm: request building, search log, ceiling and actual cost, the date guard, pilot sampling.
 - `fbe/cost.py`: pre-run ceiling estimate and the `--max-usd` hard cap.
 - `fbe/calibrate.py`: Platt scaling.
 - `fbe/control.py`: the non-learning control blend.
