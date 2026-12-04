@@ -20,6 +20,11 @@ from fbe.models import ModelSpec
 WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
 DEFAULT_MAX_SEARCHES = 2
 
+# At effort "low" (Opus 5.5's default) the model skipped the search entirely in smoke calls; at
+# "medium" it searched. Search requests therefore always send this effort, whatever the model's
+# default_effort. Raw and backtest requests keep the model default.
+SEARCH_EFFORT = "medium"
+
 # $10 per 1,000 searches.
 SEARCH_FEE_USD = 0.01
 
@@ -53,6 +58,8 @@ def build_search_request_params(
     params["system"] = SEARCH_SYSTEM_INSTRUCTIONS
     assert params["messages"][0]["content"] == build_prompt(spec)
     params["tools"] = [search_tool(max_searches)]
+    if "effort" in params["output_config"] or model.thinking_mode != "none":
+        params["output_config"]["effort"] = SEARCH_EFFORT
     return params
 
 
@@ -66,7 +73,7 @@ def params_builder(max_searches: int):
 
 def extract_final_text(message) -> str | None:
     """The answer is the LAST text block; earlier text blocks (narration between searches) and
-    the server_tool_use / web_search_tool_result blocks are ignored."""
+    the server_tool_use / web_search_tool_result / code_execution_tool_result blocks are ignored."""
     final = None
     for block in message.content:
         if getattr(block, "type", None) == "text":
@@ -84,6 +91,9 @@ def extract_search_log(message) -> dict:
     for block in message.content:
         btype = getattr(block, "type", None)
         if btype == "server_tool_use":
+            # Other server_tool_use blocks are the dynamic-filtering code, not searches.
+            if getattr(block, "name", None) != "web_search":
+                continue
             inp = getattr(block, "input", None)
             if isinstance(inp, dict):
                 queries.append(inp.get("query"))

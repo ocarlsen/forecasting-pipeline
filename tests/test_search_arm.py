@@ -341,3 +341,28 @@ def test_live_public_arm_choices_unchanged():
                       "--public-arm", "search"])
     a = p.parse_args(["search", "--date", DATE, "--anon-org", ANON, "--max-usd", "1"])
     assert a.max_searches == 2 and a.pilot is None
+
+
+def test_search_requests_send_medium_effort_raw_keeps_default(specs):
+    _, sp = specs
+    for model_id in ("claude-sonnet-5", "claude-opus-5-5"):
+        m = get_model(model_id)
+        assert search.build_search_request_params(sp[0], m)["output_config"]["effort"] == "medium"
+        assert search.SEARCH_EFFORT == "medium"
+    opus = get_model("claude-opus-5-5")
+    assert build_request_params(sp[0], opus)["output_config"]["effort"] == opus.default_effort == "low"
+
+
+def test_only_web_search_tool_use_is_logged_and_code_results_ignored():
+    blocks = [
+        SimpleNamespace(type="thinking", thinking="..."),
+        SimpleNamespace(type="server_tool_use", name="web_search", input={"query": "real"}),
+        SimpleNamespace(type="server_tool_use", name="code_execution", input={"code": "x"}),
+        SimpleNamespace(type="web_search_tool_result", content=[]),
+        SimpleNamespace(type="code_execution_tool_result", content=SimpleNamespace()),
+        SimpleNamespace(type="text", text="mid"),
+        SimpleNamespace(type="text", text='{"probability": 0.2, "reasoning": "r"}'),
+    ]
+    log = search.extract_search_log(_msg(blocks))
+    assert log["queries"] == ["real"] and log["errors"] == []
+    assert search.extract_final_text(_msg(blocks)) == '{"probability": 0.2, "reasoning": "r"}'
