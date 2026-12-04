@@ -66,6 +66,14 @@ def _usage_dict(message) -> dict[str, int]:
     return out
 
 
+def _used_server_tools(message) -> bool:
+    for block in getattr(message, "content", None) or []:
+        if getattr(block, "type", None) == "server_tool_use":
+            return True
+    stu = getattr(getattr(message, "usage", None), "server_tool_use", None)
+    return int(getattr(stu, "web_search_requests", 0) or 0) > 0
+
+
 def _record_message(
     outcome: BatchOutcome, qid: str, message, server_tools: bool, from_batch: bool = True
 ) -> None:
@@ -77,6 +85,10 @@ def _record_message(
         from fbe.search import extract_final_text, extract_search_log
 
         outcome.search_log[qid] = extract_search_log(message)
+    if not server_tools and _used_server_tools(message):
+        # A search batch resumed by a non-search command: never read its answers as non-search.
+        outcome.errors[qid] = "server tool use in a non-search batch"
+        return
     failing = SERVER_TOOL_FAILURE_STOP_REASONS if server_tools else FAILURE_STOP_REASONS
     if stop_reason in failing:
         outcome.errors[qid] = f"stop_reason={stop_reason}"

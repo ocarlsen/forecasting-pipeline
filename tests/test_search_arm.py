@@ -193,7 +193,7 @@ def test_failing_stop_reasons_are_failures(reason):
 
 def test_pause_turn_not_a_failure_without_server_tools():
     out = batch_mod.results_to_outcome(
-        _results({"q00000": _msg([SimpleNamespace(type="text", text="{}")], stop_reason="pause_turn")}),
+        _results({"q00000": _msg([SimpleNamespace(type="text", text="{}")], stop_reason="pause_turn", searches=0)}),
         {"q1"}, {"q00000": "q1"},
     )
     assert "q1" in out.texts
@@ -385,8 +385,8 @@ def test_live_from_raw_refuses_a_search_run_and_writes_nothing(capsys):
     # (cmd_live creates its empty run dir before loading; no file may be written anywhere)
     live_files = [p for p in cli.RUNS_DIR.rglob("*") if p.is_file() and "-live-" in str(p)]
     assert live_files == [] and not (cli.RUNS_DIR / "history.jsonl").exists()
-    assert not list(cli.OUT_DIR.glob(f"{DATE}.*")) and not (cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR).exists() or \
-        not list((cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR).glob(f"{DATE}.*"))
+    assert not list(cli.OUT_DIR.glob(f"{DATE}.*"))
+    assert not list((cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR).glob(f"{DATE}.*"))
 
 
 def test_old_run_dir_without_arm_still_loads(tmp_path):
@@ -456,3 +456,39 @@ def test_pilot_flags_input_over_allowance(monkeypatch, capsys):
     monkeypatch.setattr(batch_mod, "_usage_dict", lambda m: {**orig(m), "input_tokens": 10_000_000})
     cli.cmd_search(_args(dry_run=False, no_batch=True, pilot=2))
     assert "EXCEEDED the allowance" in capsys.readouterr().out
+
+
+def test_live_resume_of_a_search_batch_is_refused(monkeypatch, capsys):
+    rows, _ = normalize_question_set(json.loads(
+        (__import__("pathlib").Path(__file__).parent / "fixtures" / "question_set_sample.json").read_text()))
+    sp = build_call_specs(rows)
+    from fbe.forecast import stub_response_text
+
+    def pilot_shaped(spec):  # server_tool_use + web_search_tool_result + ONE text block
+        return _blocks(final=stub_response_text(spec))[1:]
+
+    results = _results({f"q{i:05d}": _msg(pilot_shaped(s), searches=2)
+                        for i, s in enumerate(sp)})
+
+    class B:
+        processing_status = "ended"
+        id = "msgbatch_x"
+
+    class C:
+        class messages:
+            class batches:
+                retrieve = staticmethod(lambda bid: B)
+                results = staticmethod(lambda bid: results)
+
+    monkeypatch.setattr(cli, "_get_client", lambda: C)
+    monkeypatch.setattr(pipeline, "public_base_rates", lambda *a, **k: {})
+    live = Namespace(
+        model=MODEL, date=DATE, org="Owen Carlsen", max_usd=1000.0, seed=1, no_batch=False,
+        dry_run=False, allow_failures=False, resume_batch="msgbatch_x", from_raw=None,
+        public_arm="raw", anon_org=ANON, anon_slug=None,
+    )
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_live(live)
+    assert e.value.code == 2 and "REFUSED" in capsys.readouterr().err
+    assert not list(cli.OUT_DIR.rglob("*.json")) if cli.OUT_DIR.exists() else True
+    assert not (cli.RUNS_DIR / "history.jsonl").exists()

@@ -137,9 +137,9 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   searches and the number of search tool errors, and refuses to write the file if the whole run
   made no search (unless `--allow-failures`).
 - **Re-scoring and resuming.** The search run dir's `raw_responses.json` carries `"arm": "search"`
-  and `fbe live --from-raw` refuses it. `fbe search` has no `--from-raw`. `--resume-batch` on
-  either command accepts any batch id and the API does not say which command created it, so
-  resume only a batch id taken from that command's own run dir (`batch_id.txt`).
+  and `fbe live --from-raw` refuses it. `fbe search` has no `--from-raw`. `--resume-batch` should take a batch id from that command's own run dir
+  (`batch_id.txt`). `fbe live` refuses a search batch's results: any reply with a server tool use
+  counts as a failure, so the mass-failure refusal stops it before any file or history write.
 - **Failures.** The answer is read from the final text block. A `pause_turn` stop means the turn
   did not finish and is counted as a failure; this version does not continue it. `refusal` and
   `max_tokens` are failures as on `live`. An error object in a search result is logged in
