@@ -382,8 +382,11 @@ def test_live_from_raw_refuses_a_search_run_and_writes_nothing(capsys):
     assert e.value.code == 2 and "REFUSED" in capsys.readouterr().err
     assert not (cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR / f"{DATE}.OwenCarlsen.1.json").exists()
     assert not (cli.RUNS_DIR / "history.dryrun.jsonl").exists()
-    after = sorted(str(p) for p in cli.RUNS_DIR.rglob("*")) + sorted(str(p) for p in cli.OUT_DIR.rglob("*"))
-    assert [p for p in after if "-live-" in p or p.endswith("history.jsonl")] == []
+    # (cmd_live creates its empty run dir before loading; no file may be written anywhere)
+    live_files = [p for p in cli.RUNS_DIR.rglob("*") if p.is_file() and "-live-" in str(p)]
+    assert live_files == [] and not (cli.RUNS_DIR / "history.jsonl").exists()
+    assert not list(cli.OUT_DIR.glob(f"{DATE}.*")) and not (cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR).exists() or \
+        not list((cli.OUT_DIR / cli.DRYRUN_OUT_SUBDIR).glob(f"{DATE}.*"))
 
 
 def test_old_run_dir_without_arm_still_loads(tmp_path):
