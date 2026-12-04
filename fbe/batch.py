@@ -26,6 +26,11 @@ FAILURE_STOP_REASONS = {"max_tokens", "refusal"}
 SERVER_TOOL_FAILURE_STOP_REASONS = FAILURE_STOP_REASONS | {"pause_turn"}
 
 
+# The error a non-search caller records for a reply that used a server tool (a search batch
+# resumed by `fbe live`/`fbe backtest`). Defined once; the CLI refuses on it.
+NON_SEARCH_BATCH_ERROR = "server tool use in a non-search batch"
+
+
 @dataclass
 class BatchOutcome:
     texts: dict[str, str] = field(default_factory=dict)  # qid -> raw reply text
@@ -35,6 +40,11 @@ class BatchOutcome:
         default_factory=dict
     )  # qid -> {"input_tokens":.., "output_tokens":.. [, "web_search_requests":..]}
     search_log: dict[str, dict] = field(default_factory=dict)  # qid -> queries/results/errors
+
+
+def search_batch_error_count(outcome: BatchOutcome) -> int:
+    """How many replies were recorded as server-tool use in a non-search batch."""
+    return sum(1 for e in outcome.errors.values() if e == NON_SEARCH_BATCH_ERROR)
 
 
 def build_custom_id_map(specs: list[CallSpec]) -> dict[str, str]:
@@ -87,7 +97,7 @@ def _record_message(
         outcome.search_log[qid] = extract_search_log(message)
     if not server_tools and _used_server_tools(message):
         # A search batch resumed by a non-search command: never read its answers as non-search.
-        outcome.errors[qid] = "server tool use in a non-search batch"
+        outcome.errors[qid] = NON_SEARCH_BATCH_ERROR
         return
     failing = SERVER_TOOL_FAILURE_STOP_REASONS if server_tools else FAILURE_STOP_REASONS
     if stop_reason in failing:

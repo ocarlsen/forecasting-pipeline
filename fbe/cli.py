@@ -39,6 +39,10 @@ LIVE_ARMS = ("raw", "control", "platt")  # the three files `fbe live` writes
 SEARCH_OUT_SUBDIR = "search"  # `fbe search` output; never shares a path with `fbe live`'s files
 SEARCH_HISTORY_PATH = RUNS_DIR / "history_search.jsonl"  # never the raw arm's Platt pool
 SEARCH_DRYRUN_HISTORY_PATH = RUNS_DIR / "history_search.dryrun.jsonl"
+NOSEARCH_HISTORY_PATH = RUNS_DIR / "history_nosearch_medium.jsonl"  # local-only control arm
+NOSEARCH_DRYRUN_HISTORY_PATH = RUNS_DIR / "history_nosearch_medium.dryrun.jsonl"
+KIND_CHOICES = ("all", "dataset", "market")
+FILL_REASONING = "raw arm (copied, not searched)"
 
 MAX_FAILURE_RATE = 0.02  # refuse to write or score a round whose failure rate is above this
 
@@ -162,10 +166,28 @@ def _run_forecast(
         return batch_mod.run_stub(specs, seed=seed)
     client = _get_client()
     if resume_batch:
-        return batch_mod.run_batch_resume(client, resume_batch, specs, run_dir=run_dir)
-    if no_batch:
-        return batch_mod.run_sync(client, specs, model)
-    return batch_mod.run_batch(client, specs, model, run_dir=run_dir)
+        outcome = batch_mod.run_batch_resume(client, resume_batch, specs, run_dir=run_dir)
+    elif no_batch:
+        outcome = batch_mod.run_sync(client, specs, model)
+    else:
+        outcome = batch_mod.run_batch(client, specs, model, run_dir=run_dir)
+    _refuse_if_search_batch(outcome)
+    return outcome
+
+
+def _refuse_if_search_batch(outcome: batch_mod.BatchOutcome) -> None:
+    """A reply that used a server tool is a search arm's reply. If even one is in a `live` or
+    `backtest` outcome (a search batch resumed with the wrong command), refuse, however few,
+    and whatever --allow-failures says: the other replies of that batch are search replies too."""
+    n = batch_mod.search_batch_error_count(outcome)
+    if n:
+        print(
+            f"REFUSED: {n} reply(ies) used a server tool ({batch_mod.NON_SEARCH_BATCH_ERROR!r}); "
+            "this batch came from `fbe search`, so its answers are not raw answers. Resume it "
+            "with `fbe search --resume-batch`. Nothing was written.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
 
 def _guard_dry_run_path(path: Path, dry_run: bool) -> None:
@@ -667,6 +689,7 @@ def cmd_live(args: argparse.Namespace) -> None:
     from_raw = getattr(args, "from_raw", None)
     if from_raw:
         outcome = _load_raw_outcome(Path(from_raw), args.dry_run, args.model, args.date)
+        _refuse_if_search_batch(outcome)
         print(f"Re-scoring from {from_raw}/raw_responses.json (no model call)")
     else:
         outcome = _run_forecast(
@@ -842,6 +865,144 @@ def _fmt_mean(m: float | None) -> str:
     return f"${m:.4f}" if m is not None else "overall mean"
 
 
+def _load_fill_from(path_str: str, qset_name: str, rows, selected_qids: set[str]) -> dict:
+    """Validate the raw file named by --fill-from and return {(id, resolution_date): forecast}
+    for every row NOT selected for search. Refuses (exit 2) before any paid call."""
+    path = Path(path_str)
+
+    def refuse(msg: str):
+        print(f"REFUSED: --fill-from {path}: {msg}", file=sys.stderr)
+        sys.exit(2)
+
+    if not path.is_file():
+        refuse("file not found")
+    try:
+        data = json.loads(path.read_text())
+    except ValueError as e:
+        refuse(f"not valid JSON ({e})")
+    if not isinstance(data, dict):
+        refuse("not a forecast file (top level is not an object)")
+    expected_market_ids = {r.id for r in rows if r.kind == "market"}
+    expected_dataset_question_dates: dict[str, set[str]] = {}
+    for r in rows:
+        if r.kind == "dataset":
+            expected_dataset_question_dates.setdefault(r.id, set()).add(r.resolution_date)
+    try:
+        writer.validate_schema(data)
+        writer.validate_filename(path)
+        writer.validate_coverage(data, expected_market_ids, expected_dataset_question_dates)
+    except (writer.ValidationError, TypeError, AttributeError, KeyError) as e:
+        refuse(f"fails the writer's validation for this question set: {e}")
+    if not str(data["model"]).endswith("(raw)"):
+        refuse(f"model is {data['model']!r}; it must be the raw arm's file (model ends with '(raw)')")
+    if data["question_set"] != qset_name:
+        refuse(f"question_set is {data['question_set']!r}, not {qset_name!r}")
+    have = {(f["id"], f["resolution_date"]): float(f["forecast"]) for f in data["forecasts"]}
+    need = [(r.id, r.resolution_date) for r in rows if r.id not in selected_qids]
+    missing = [k for k in need if k not in have]
+    if missing:
+        refuse(
+            f"no forecast for {len(missing)} of {len(need)} unselected row(s), e.g. "
+            f"{missing[:3]}; it must hold every row that is not searched"
+        )
+    return {k: have[k] for k in need}
+
+
+def _write_search_usage(
+    run_dir: Path, args, est_total, est_search, cost, pilot, stats, nosearch: dict | None
+) -> None:
+    n_actual = nosearch["actual_usd"] if nosearch else 0.0
+    (run_dir / "usage.json").write_text(
+        json.dumps(
+            {
+                "ceiling_usd": est_total.ceiling_usd,
+                "search_ceiling_usd": est_search.ceiling_usd,
+                "input_tokens": cost["input_tokens"],
+                "output_tokens": cost["output_tokens"],
+                "web_search_requests": cost["web_search_requests"],
+                "token_usd": cost["token_usd"],
+                "search_fee_usd": cost["search_fee_usd"],
+                "actual_usd": cost["actual_usd"],
+                "total_actual_usd": cost["actual_usd"] + n_actual,
+                "questions_with_searches": stats["questions_with_searches"],
+                "questions_zero_searches": stats["questions_zero_searches"],
+                "questions_failed_searches": stats["questions_failed_searches"],
+                "total_search_results": stats["total_search_results"],
+                "search_tool_errors": stats["search_tool_errors"],
+                "code_execution_errors": stats["code_execution_errors"],
+                "kinds": getattr(args, "kinds", "all"),
+                "nosearch_medium": nosearch,
+                "dry_run": args.dry_run,
+                "pilot": bool(pilot),
+            },
+            indent=2,
+        )
+    )
+
+
+def _run_nosearch_arm(model, specs, sel_rows, args, run_dir: Path, est) -> dict:
+    """The local-only no-search medium arm: the search arm's system prompt (plus the one-line
+    no-search addendum) and effort, no tools. Never writes an FRI file. Returns a usage summary."""
+    use_batch = not args.no_batch
+    build = search_mod.nosearch_params_builder()
+    sub = run_dir / "nosearch"
+    resume = getattr(args, "resume_nosearch_batch", None)
+    if args.dry_run:
+        outcome = batch_mod.run_stub(specs, seed=args.seed)
+    else:
+        client = _get_client()
+        if resume:
+            outcome = batch_mod.run_batch_resume(client, resume, specs, run_dir=sub)
+        elif args.no_batch:
+            outcome = batch_mod.run_sync(client, specs, model, build_params=build)
+        else:
+            outcome = batch_mod.run_batch(client, specs, model, run_dir=sub, build_params=build)
+    _write_raw_responses(
+        run_dir / "nosearch_responses.json", outcome, args.dry_run, args.model, args.date,
+        arm="nosearch_medium",
+    )
+    raw_by_qid, n_failures, failure_reasons = pipeline.forecast_specs(
+        specs, outcome.texts, outcome.errors
+    )
+    (run_dir / "nosearch_forecasts.json").write_text(
+        json.dumps(
+            {
+                "arm": "nosearch_medium",
+                "note": "local only, never an FRI file; failed questions are listed in "
+                "failures and are not in forecasts or the history file",
+                "forecasts": [
+                    {"id": r.id, "resolution_date": r.resolution_date,
+                     "forecast": raw_by_qid[r.id][r.resolution_date]}
+                    for r in sel_rows if r.id not in failure_reasons
+                ],
+                "failures": failure_reasons,
+            },
+            indent=2,
+        )
+    )
+    history_path = NOSEARCH_DRYRUN_HISTORY_PATH if args.dry_run else NOSEARCH_HISTORY_PATH
+    pipeline.append_history(
+        history_path,
+        [
+            pipeline.HistoryEntry(
+                due_date=args.date, id=r.id, source=r.source, kind=r.kind,
+                resolution_date=r.resolution_date,
+                raw_p=raw_by_qid[r.id][r.resolution_date], model_id=args.model,
+            )
+            for r in sel_rows if r.id not in failure_reasons
+        ],
+    )
+    in_tok, out_tok, usd = actual_cost_usd(outcome.usage, model, use_batch)
+    return {
+        "ceiling_usd": est.ceiling_usd,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "actual_usd": usd,
+        "questions": len(specs),
+        "failures": n_failures,
+    }
+
+
 def cmd_search(args: argparse.Namespace) -> None:
     try:
         due_date = dt.date.fromisoformat(args.date)
@@ -860,6 +1021,27 @@ def cmd_search(args: argparse.Namespace) -> None:
     if pilot is not None and pilot < 1:
         print("REFUSED: --pilot K needs K >= 1", file=sys.stderr)
         sys.exit(2)
+    kinds = getattr(args, "kinds", "all")
+    fill_from = getattr(args, "fill_from", None)
+    if kinds not in KIND_CHOICES:
+        print(f"REFUSED: --kinds must be one of {KIND_CHOICES}", file=sys.stderr)
+        sys.exit(2)
+    if kinds == "all" and fill_from:
+        print("REFUSED: --fill-from is only for --kinds dataset or market", file=sys.stderr)
+        sys.exit(2)
+    if pilot is not None and fill_from:
+        print("REFUSED: --fill-from does nothing in a --pilot run (no file is written)", file=sys.stderr)
+        sys.exit(2)
+    if pilot is None and kinds != "all" and not fill_from:
+        print(
+            f"REFUSED: --kinds {kinds} leaves the other questions unsearched; name the raw file "
+            "for the same round with --fill-from out/<date>.<slug>.1.json",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    nosearch = getattr(args, "nosearch_arm", None)
+    if nosearch is None:
+        nosearch = pilot is None and kinds != "all"
     if pilot is None:
         try:
             search_mod.check_live_date(args.date)
@@ -879,10 +1061,33 @@ def cmd_search(args: argparse.Namespace) -> None:
         f"{args.date}: {stats.n_market_questions} market Q, {stats.n_dataset_questions} dataset Q, "
         f"{stats.n_combo_dropped} combo dropped"
     )
-    rows = search_mod.pilot_rows(all_rows, pilot, args.seed) if pilot else all_rows
+    kind_rows = search_mod.select_rows(all_rows, kinds)
+    if not kind_rows:
+        print(f"REFUSED: the round has no {kinds} questions", file=sys.stderr)
+        sys.exit(2)
+    # `rows` is what the output file covers; `sel_rows` is what gets searched.
+    sel_rows = search_mod.pilot_rows(kind_rows, pilot, args.seed) if pilot else kind_rows
+    rows = sel_rows if pilot else all_rows
+    selected_qids = {r.id for r in sel_rows}
+    qset_name = qset.get("question_set", f"{args.date}-llm.json")
+    fill_values: dict = {}
+    if fill_from:  # validated before any cost gate, run dir or paid call
+        fill_values = _load_fill_from(fill_from, qset_name, all_rows, selected_qids)
+        print(f"Raw fill: {len(fill_values)} unselected row(s) copied from {fill_from}")
 
-    est = search_mod.estimate_search_cost(rows, model, args.max_searches, not args.no_batch)
-    print(f"Ceiling: {est.n_calls} calls, ${est.ceiling_usd:.4f} (includes search fee and results)")
+    use_batch = not args.no_batch
+    est_search = search_mod.estimate_search_cost(sel_rows, model, args.max_searches, use_batch)
+    est = est_search
+    print(f"Ceiling: {est_search.n_calls} calls, ${est_search.ceiling_usd:.4f} (includes search fee and results)")
+    if nosearch:
+        est_ns = search_mod.estimate_nosearch_cost(sel_rows, model, use_batch)
+        est = search_mod.combine_estimates(est_search, est_ns)
+        print(
+            f"No-search medium arm: {est_ns.n_calls} calls, ${est_ns.ceiling_usd:.4f}; "
+            f"total ceiling ${est.ceiling_usd:.4f}"
+        )
+    else:
+        est_ns = None
     try:
         enforce_cap(est, args.max_usd)
     except CostCapExceededError as e:
@@ -894,7 +1099,29 @@ def cmd_search(args: argparse.Namespace) -> None:
     run_dir = RUNS_DIR / f"{ts}-{kind}-{args.date}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    specs = build_call_specs(rows)
+    specs = build_call_specs(sel_rows)
+    n_sel_market = sum(1 for s in specs if s.kind == "market")
+    (run_dir / "selection.json").write_text(
+        json.dumps(
+            {
+                "kinds": kinds,
+                "pilot": bool(pilot),
+                "nosearch_arm": bool(nosearch),
+                "fill_from": fill_from,
+                "selected_question_ids": sorted(selected_qids),
+                "counts": {
+                    "selected_questions": len(specs),
+                    "selected_market": n_sel_market,
+                    "selected_dataset": len(specs) - n_sel_market,
+                    "selected_rows": len(sel_rows),
+                    "copied_rows": len(fill_values),
+                    "round_questions": len({r.id for r in all_rows}),
+                    "round_rows": len(all_rows),
+                },
+            },
+            indent=2,
+        )
+    )
     outcome = _run_search_forecast(model, specs, args, run_dir)
     _write_raw_responses(
         run_dir / "raw_responses.json", outcome, args.dry_run, args.model, args.date, arm="search"
@@ -904,37 +1131,56 @@ def cmd_search(args: argparse.Namespace) -> None:
         specs, outcome.texts, outcome.errors
     )
     rate = _failure_rate(n_failures, len(specs))
-    cost = search_mod.actual_search_cost(outcome.usage, model, use_batch=not args.no_batch)
-    (run_dir / "usage.json").write_text(
-        json.dumps(
-            {
-                "ceiling_usd": est.ceiling_usd,
-                "input_tokens": cost["input_tokens"],
-                "output_tokens": cost["output_tokens"],
-                "web_search_requests": cost["web_search_requests"],
-                "token_usd": cost["token_usd"],
-                "search_fee_usd": cost["search_fee_usd"],
-                "actual_usd": cost["actual_usd"],
-                "dry_run": args.dry_run,
-                "pilot": bool(pilot),
-            },
-            indent=2,
-        )
+    cost = search_mod.actual_search_cost(outcome.usage, model, use_batch=use_batch)
+    sstats = search_mod.search_failure_stats(
+        [s.qid for s in specs], outcome.usage, outcome.search_log
     )
+    _write_search_usage(run_dir, args, est, est_search, cost, pilot, sstats, None)
     print(f"Parse/stop-reason failures: {n_failures} ({rate:.1%})")
-    zero_search_qs = sum(
-        1 for s in specs if search_mod.search_count(outcome.usage.get(s.qid, {})) == 0
-    )
-    n_search_errors = sum(len(v.get("errors", [])) for v in outcome.search_log.values())
     print(
-        f"Searches: {cost['web_search_requests']} total; {zero_search_qs} of {len(specs)} "
-        f"questions with zero searches; {n_search_errors} search tool errors"
+        f"Searches: {cost['web_search_requests']} total; {sstats['questions_zero_searches']} of "
+        f"{len(specs)} questions with zero searches; {sstats['search_tool_errors']} search tool errors"
     )
+    print(
+        f"Search health: {sstats['questions_with_searches']} questions with searches, "
+        f"{sstats['questions_zero_searches']} with zero searches, "
+        f"{sstats['questions_failed_searches']} with failed searches (zero results or only "
+        f"errors), {sstats['total_search_results']} results in total, "
+        f"{sstats['code_execution_errors']} code execution error(s)"
+    )
+
+    def run_nosearch() -> dict | None:
+        if not nosearch:
+            return None
+        try:
+            ns = _run_nosearch_arm(model, specs, sel_rows, args, run_dir, est_ns)
+        except Exception as e:  # noqa: BLE001 -- the local control must never block the search file
+            print(f"WARNING: the no-search arm failed ({type(e).__name__}: {e}); "
+                  "its results are missing, the search arm is unaffected", file=sys.stderr)
+            return None
+        print(
+            f"No-search medium arm (local only): {ns['questions']} questions, "
+            f"{ns['failures']} failures, actual ${ns['actual_usd']:.4f}"
+        )
+        return ns
 
     if pilot:
         if failure_reasons:
             _write_failures_json(run_dir / "failures.json", specs, failure_reasons, outcome)
-        lines = _pilot_report(args, model, all_rows, specs, outcome, failure_reasons, cost)
+        lines = _pilot_report(args, model, kind_rows, specs, outcome, failure_reasons, cost)
+        lines += [
+            f"questions with searches: {sstats['questions_with_searches']}",
+            f"questions with zero searches: {sstats['questions_zero_searches']}",
+            f"questions with failed searches: {sstats['questions_failed_searches']}",
+            f"total search results: {sstats['total_search_results']}",
+        ]
+        ns = run_nosearch()
+        if ns:
+            lines.append(
+                f"no-search medium arm actual cost USD: {ns['actual_usd']:.4f} "
+                f"({ns['failures']} failures)"
+            )
+            _write_search_usage(run_dir, args, est, est_search, cost, pilot, sstats, ns)
         _write_report(run_dir, lines)
         print("\n".join(lines))
         print(f"Pilot: no forecast file and no history entry written; artifacts in {run_dir}")
@@ -958,6 +1204,20 @@ def cmd_search(args: argparse.Namespace) -> None:
         )
         sys.exit(2)
 
+    if search_mod.too_many_failed_searches(sstats) and not args.allow_failures:
+        n_f, n_s = sstats["questions_failed_searches"], sstats["questions_with_searches"]
+        (run_dir / "failed_searches.json").write_text(
+            json.dumps(sstats["failed_search_qids"], indent=2)
+        )
+        print(
+            f"REFUSED: searches failed on {n_f} of {n_s} questions that searched "
+            f"({n_f / n_s:.1%} > {search_mod.MAX_SEARCH_FAILED_FRACTION:.0%}); see "
+            f"{run_dir}/search_log.json and failed_searches.json; pass --allow-failures to "
+            "write the file anyway",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     expected_market_ids = {r.id for r in rows if r.kind == "market"}
     expected_dataset_question_dates: dict[str, set[str]] = {}
     for r in rows:
@@ -968,16 +1228,19 @@ def cmd_search(args: argparse.Namespace) -> None:
     frows = [
         writer.ForecastRow(
             id=row.id, source=row.source,
-            forecast=raw_by_qid[row.id][row.resolution_date],
-            resolution_date=row.resolution_date, reasoning="search arm",
+            forecast=(
+                raw_by_qid[row.id][row.resolution_date]
+                if row.id in selected_qids else fill_values[(row.id, row.resolution_date)]
+            ),
+            resolution_date=row.resolution_date,
+            reasoning="search arm" if row.id in selected_qids else FILL_REASONING,
         )
         for row in rows
     ]
     path = out_dir / writer.filename_for(args.date, args.anon_org, "search", anon_slug)
     _guard_dry_run_path(path, args.dry_run)
     writer.write_forecast_file(
-        path, args.anon_org, args.model, "search",
-        qset.get("question_set", f"{args.date}-llm.json"),
+        path, args.anon_org, args.model, "search", qset_name,
         frows, expected_market_ids, expected_dataset_question_dates, args.anon_org,
     )
     writer.validate_file(path, expected_market_ids, expected_dataset_question_dates)
@@ -987,7 +1250,7 @@ def cmd_search(args: argparse.Namespace) -> None:
     )
 
     # Search forecasts go to their own history file, never runs/history.jsonl (the raw arm's
-    # Platt training pool).
+    # Platt training pool). Only searched rows: copied raw rows never enter it.
     history_path = SEARCH_DRYRUN_HISTORY_PATH if args.dry_run else SEARCH_HISTORY_PATH
     pipeline.append_history(
         history_path,
@@ -997,9 +1260,14 @@ def cmd_search(args: argparse.Namespace) -> None:
                 resolution_date=row.resolution_date,
                 raw_p=raw_by_qid[row.id][row.resolution_date], model_id=args.model,
             )
-            for row in rows
+            for row in sel_rows
         ],
     )
+    # The local control runs AFTER the file is written, so a slow or failed control batch
+    # can never make the round miss its deadline.
+    ns = run_nosearch()
+    if ns:
+        _write_search_usage(run_dir, args, est, est_search, cost, pilot, sstats, ns)
     print(json.dumps({"search": str(path)}, indent=2))
 
 
@@ -1093,6 +1361,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--allow-failures", action="store_true")
     sp.add_argument("--resume-batch", default=None, help="an existing batch id to resume/poll instead of creating a new one")
+    sp.add_argument("--kinds", choices=KIND_CHOICES, default="all",
+                    help="search only these questions (default all); dataset or market needs --fill-from for the rest")
+    sp.add_argument("--fill-from", default=None, metavar="PATH",
+                    help="the raw file fbe live wrote for the same round; its forecasts fill the rows not searched (required for --kinds dataset|market, except --pilot)")
+    sp.add_argument("--nosearch-arm", action=argparse.BooleanOptionalAction, default=None,
+                    help="also run the local-only no-search medium control on the selected questions (default on for a non-pilot --kinds dataset|market run)")
+    sp.add_argument("--resume-nosearch-batch", default=None, help="an existing no-search batch id to resume/poll")
     sp.set_defaults(func=cmd_search)
 
     sp = sub.add_parser("validate")

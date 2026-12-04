@@ -44,6 +44,16 @@ SEARCH_SYSTEM_INSTRUCTIONS = (
 )
 
 
+# The no-search medium arm (a local control, never an FRI file) sends SEARCH_SYSTEM_INSTRUCTIONS,
+# which tells the model it may search, so it gets this one extra sentence. That is the only
+# difference between its system prompt and the search arm's.
+NOSEARCH_ADDENDUM = " Web search is not available for this call; answer from the information given."
+
+# `fbe search` refuses a run when more than this share of the questions that searched had every
+# search fail (zero results returned, or only error objects).
+MAX_SEARCH_FAILED_FRACTION = 0.25
+
+
 def search_tool(max_searches: int) -> dict:
     return {"type": WEB_SEARCH_TOOL_TYPE, "name": "web_search", "max_uses": max_searches}
 
@@ -61,6 +71,25 @@ def build_search_request_params(
     if "effort" in params["output_config"] or model.thinking_mode != "none":
         params["output_config"]["effort"] = SEARCH_EFFORT
     return params
+
+
+def build_nosearch_request_params(
+    spec: CallSpec, model: ModelSpec, max_tokens: int | None = None
+) -> dict:
+    """The search arm's request with NO tool: same prompt, schema and medium effort, and the
+    search system instructions plus the one-line no-search addendum."""
+    params = build_request_params(spec, model, max_tokens)
+    params["system"] = SEARCH_SYSTEM_INSTRUCTIONS + NOSEARCH_ADDENDUM
+    assert params["messages"][0]["content"] == build_prompt(spec)
+    assert "tools" not in params
+    if "effort" in params["output_config"] or model.thinking_mode != "none":
+        params["output_config"]["effort"] = SEARCH_EFFORT
+    return params
+
+
+def nosearch_params_builder():
+    """A `build_params(spec, model)` callable for fbe.batch (the no-search medium arm)."""
+    return lambda spec, model: build_nosearch_request_params(spec, model)
 
 
 def params_builder(max_searches: int):
@@ -81,13 +110,43 @@ def extract_final_text(message) -> str | None:
     return final
 
 
+def _error_code(content) -> str | None:
+    code = getattr(content, "error_code", None)
+    if code is None and isinstance(content, dict):
+        code = content.get("error_code")
+    return None if code is None else str(code)
+
+
+def _code_execution_error(content) -> str | None:
+    """An error in a code_execution_tool_result block (the dynamic-filtering step): an error
+    content (`error_code`, type code_execution_tool_result_error) or a result block with a
+    nonzero `return_code` (its `stderr` text is appended, truncated). None when it ran clean."""
+    code = _error_code(content)
+    if code is not None:
+        return code
+    rc = getattr(content, "return_code", None)
+    if isinstance(content, dict):
+        rc = content.get("return_code", rc)
+    if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
+        stderr = getattr(content, "stderr", None)
+        if isinstance(content, dict):
+            stderr = content.get("stderr", stderr)
+        tail = f": {str(stderr).strip()[:200]}" if stderr else ""
+        return f"return_code={rc}{tail}"
+    return None
+
+
 def extract_search_log(message) -> dict:
-    """Queries, result URLs (with page_age when present) and error codes from one response.
-    A web_search_tool_result whose content is an error object rather than a list is recorded,
-    never raised."""
+    """Queries, result URLs (with page_age when present), error codes and counts from one
+    response. A web_search_tool_result whose content is an error object rather than a list is
+    recorded, never raised. `n_result_blocks` counts web_search_tool_result blocks, `n_results`
+    the results returned in them, `errors` the web search error codes, `code_errors` the errors
+    in code_execution_tool_result blocks."""
     queries: list = []
     results: list[dict] = []
     errors: list[str] = []
+    code_errors: list[str] = []
+    n_result_blocks = 0
     for block in message.content:
         btype = getattr(block, "type", None)
         if btype == "server_tool_use":
@@ -100,6 +159,7 @@ def extract_search_log(message) -> dict:
             else:
                 queries.append(getattr(inp, "query", None))
         elif btype == "web_search_tool_result":
+            n_result_blocks += 1
             content = getattr(block, "content", None)
             if isinstance(content, list):
                 for item in content:
@@ -111,11 +171,55 @@ def extract_search_log(message) -> dict:
                         }
                     )
             else:
-                code = getattr(content, "error_code", None)
-                if code is None and isinstance(content, dict):
-                    code = content.get("error_code")
-                errors.append(str(code or "unknown_error"))
-    return {"queries": queries, "results": results, "errors": errors}
+                errors.append(_error_code(content) or "unknown_error")
+        elif btype == "code_execution_tool_result":
+            err = _code_execution_error(getattr(block, "content", None))
+            if err is not None:
+                code_errors.append(err)
+    return {
+        "queries": queries,
+        "results": results,
+        "errors": errors,
+        "n_result_blocks": n_result_blocks,
+        "n_results": len(results),
+        "code_errors": code_errors,
+    }
+
+
+def search_failure_stats(qids, usage: dict, search_log: dict) -> dict:
+    """Per-run search health. A question "searched" when it logged a web_search query or its
+    usage reports web_search_requests; its search "failed" when it searched but got zero results
+    back (none returned, or only error objects)."""
+    with_searches = zero = failed = total_results = n_errors = n_code_errors = 0
+    failed_qids: list[str] = []
+    for qid in qids:
+        log = search_log.get(qid, {})
+        searched = len(log.get("queries", [])) > 0 or search_count(usage.get(qid, {})) > 0
+        n_res = int(log.get("n_results", len(log.get("results", []))))
+        total_results += n_res
+        n_errors += len(log.get("errors", []))
+        n_code_errors += len(log.get("code_errors", []))
+        if not searched:
+            zero += 1
+            continue
+        with_searches += 1
+        if n_res == 0:
+            failed += 1
+            failed_qids.append(qid)
+    return {
+        "questions_with_searches": with_searches,
+        "questions_zero_searches": zero,
+        "questions_failed_searches": failed,
+        "total_search_results": total_results,
+        "search_tool_errors": n_errors,
+        "code_execution_errors": n_code_errors,
+        "failed_search_qids": failed_qids,
+    }
+
+
+def too_many_failed_searches(stats: dict) -> bool:
+    searched = stats["questions_with_searches"]
+    return searched > 0 and stats["questions_failed_searches"] / searched > MAX_SEARCH_FAILED_FRACTION
 
 
 # ---- cost --------------------------------------------------------------------------------
@@ -137,6 +241,32 @@ def estimate_search_cost(
         ceiling_input_tokens=base.ceiling_input_tokens + extra_tokens,
         ceiling_usd=base.ceiling_usd + extra_usd,
     )
+
+
+def estimate_nosearch_cost(
+    rows: list[NormalizedRow], model: ModelSpec, use_batch: bool = True
+) -> CostEstimate:
+    """The no-search arm's ceiling: the raw token ceiling, no search fee or result allowance."""
+    return estimate_cost(rows, model, use_batch)
+
+
+def combine_estimates(a: CostEstimate, b: CostEstimate) -> CostEstimate:
+    """One ceiling for two batches run in the same command."""
+    return dataclasses.replace(
+        a,
+        n_calls=a.n_calls + b.n_calls,
+        n_rows=a.n_rows + b.n_rows,
+        ceiling_input_tokens=a.ceiling_input_tokens + b.ceiling_input_tokens,
+        ceiling_output_tokens=a.ceiling_output_tokens + b.ceiling_output_tokens,
+        ceiling_usd=a.ceiling_usd + b.ceiling_usd,
+    )
+
+
+def select_rows(rows: list[NormalizedRow], kinds: str) -> list[NormalizedRow]:
+    """`--kinds`: all, dataset or market."""
+    if kinds == "all":
+        return list(rows)
+    return [r for r in rows if r.kind == kinds]
 
 
 def input_allowance(spec: CallSpec, max_searches: int) -> int:
