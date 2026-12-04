@@ -29,6 +29,12 @@ fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" 
            --max-usd 130                                    # due date only; writes out/search/<date>.anonymous-999.2.json
                                                             # 130 is above the batch ceiling of a 250+250 Opus 5.5 round
                                                             # (~$120 plus base input; ~$235 with --no-batch)
+fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
+           --kinds dataset --fill-from out/2026-11-22.ocarlsen.1.json \
+           --max-usd 100                                    # dataset questions only (search + the local no-search
+                                                            # control); the other rows are copied from the raw file
+fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
+           --kinds dataset --max-usd 20 --pilot 8           # partial-search pilot: no --fill-from needed
 fbe validate out/2026-11-08.ocarlsen.1.json
 ```
 
@@ -39,7 +45,7 @@ fbe validate out/2026-11-08.ocarlsen.1.json
 | `fbe backtest` | `--models` (comma-separated ids), `--max-usd` | `--sets`, `--sample N`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures` |
 | `fbe pick` | `--run` (a backtest run dir) | `--seed` (default 7; shuffles the A/B/C labels) |
 | `fbe live` | `--model`, `--date`, `--org`, `--anon-org`, `--max-usd` | `--public-arm` (default `raw`), `--anon-slug SLUG`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--from-raw RUN_DIR` |
-| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID` |
+| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--kinds {all,dataset,market}` (default `all`), `--fill-from PATH`, `--nosearch-arm` / `--no-nosearch-arm`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--resume-nosearch-batch ID` |
 | `fbe validate` | `FILE` | |
 
 `plan` takes `--model`; `backtest` takes `--models`. Both accept a comma-separated list.
@@ -138,18 +144,71 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   made no search (unless `--allow-failures`).
 - **Re-scoring and resuming.** The search run dir's `raw_responses.json` carries `"arm": "search"`
   and `fbe live --from-raw` refuses it. `fbe search` has no `--from-raw`. `--resume-batch` should take a batch id from that command's own run dir
-  (`batch_id.txt`). `fbe live` refuses a search batch's results: any reply with a server tool use
-  counts as a failure, so the mass-failure refusal stops it before any file or history write.
+  (`batch_id.txt`). `fbe live` and `fbe backtest` refuse a search batch's results however few replies
+  used search: if ANY reply is recorded as `server tool use in a non-search batch` (one shared
+  constant, `fbe.batch.NON_SEARCH_BATCH_ERROR`), the command exits 2 with `REFUSED` before it writes
+  any file or history, whatever `--allow-failures` says and whatever the failure rate is. The same
+  check covers `fbe live --from-raw`.
 - **Failures.** The answer is read from the final text block. A `pause_turn` stop means the turn
   did not finish and is counted as a failure; this version does not continue it. `refusal` and
   `max_tokens` are failures as on `live`. An error object in a search result is logged in
   `search_log.json`, not raised. The 2% mass-failure refusal applies.
+- **Partial search (`--kinds`).** `--kinds dataset` or `--kinds market` sends search calls only for
+  that kind. The default `all` is today's behaviour exactly. A non-pilot partial run needs
+  `--fill-from PATH`, the public raw file `fbe live` wrote for the same round (for example
+  `out/<date>.<slug>.1.json`); it is refused (exit 2) before any paid call, cost gate or run dir
+  unless the file parses with the writer's validation for the same question set, its `question_set`
+  matches, its `model` ends with `(raw)`, and it has a forecast for every row that is not searched
+  (a market id, or a dataset id plus resolution date). The search file then holds the search
+  forecast for the selected rows and the copied raw value for the rest (reasoning
+  `raw arm (copied, not searched)`); everything else about it is as below. Only the selected rows
+  go to `runs/history_search.jsonl`. The run dir gets `selection.json` (kinds, selected question
+  ids, counts). `--fill-from` is refused with `--kinds all` and with `--pilot`.
+- **No-search medium control (`--nosearch-arm`).** On by default for a non-pilot run with `--kinds`
+  other than `all`; `--no-nosearch-arm` turns it off, `--nosearch-arm` turns it on in a pilot. For
+  the same selected questions it runs a second batch with the search arm's system prompt, the same
+  medium effort and no tools. The prompts differ by one sentence: because
+  `SEARCH_SYSTEM_INSTRUCTIONS` says the model may search, the control's prompt ends with
+  "Web search is not available for this call; answer from the information given." Its results are
+  LOCAL ONLY and never an FRI file: `nosearch_responses.json` and `nosearch_forecasts.json` in the
+  run dir, and `runs/history_nosearch_medium.jsonl` (failed questions are listed in the forecasts
+  file and left out of the history). It runs after the search file is written, so a slow or failed
+  control never delays the file; its failures are printed and recorded in `usage.json`, not
+  blocking. Its ceiling (no search allowance) is added to the search ceiling for `--max-usd`, and
+  `usage.json` has a separate `nosearch_medium` entry plus `total_actual_usd`.
+  `--resume-nosearch-batch ID` resumes its batch.
+- **Search health.** For every question the log records the number of `web_search_tool_result`
+  blocks, the results returned in them, the web search error codes and any error in a
+  `code_execution_tool_result` block (the dynamic-filtering step: an `error_code`, or a nonzero
+  `return_code` with its `stderr`). A question "searched" when it issued a search query or its usage
+  reports web search requests; its search "failed" when it searched but got zero results or only
+  errors. The run prints and `usage.json` records: questions with searches, with zero searches,
+  with failed searches, total results. A non-pilot run is refused (exit 2) when more than 25% of the
+  questions that searched had failed searches, unless `--allow-failures`.
 - **Output.** One file, arm `search`, `model` `"<model-id> (search)"`, file number 2, with
   `--anon-org` as both `organization` and `model_organization`. It goes to `out/search/` (or
   `out/dryrun/search/` under `--dry-run`) so it can never overwrite the control file `fbe live`
   writes in `out/`. Its forecasts are appended to `runs/history_search.jsonl`, never to
   `runs/history.jsonl`. `search_log.json` holds each question's queries and result URLs with
-  `page_age` when present.
+  `page_age` when present, plus the counts above.
+
+## A dataset-only search round
+
+Budget allows searching only part of a round, and dataset questions are cheaper and resolve within
+weeks, so a live round can search just those. A full 250-dataset-question Opus 5.5 round with the
+no-search control has a batch ceiling of about $96.5 ($65.7 search + $30.7 control, computed
+from the constants in `fbe/search.py` and `fbe/cost.py` on the 2026-11-22 set, with `--max-searches 2`),
+so use `--max-usd 100`. In order:
+
+```bash
+# 1. as usual, fbe live writes the three files, raw (.1) is the public one
+fbe live --model claude-opus-5-5 --date <due> --org <name> --anon-org "Anonymous 999" --max-usd 60
+# 2. on the due date (UTC), search the dataset questions and copy raw for the rest
+fbe search --model claude-opus-5-5 --date <due> --anon-org "Anonymous 999" \
+           --kinds dataset --fill-from out/<due>.<name-slug>.1.json --max-usd 100
+```
+
+The analysis plan is in [search-experiment.md](search-experiment.md).
 
 ## Output files
 

@@ -17,7 +17,7 @@ web access, and is calibrated only on outcomes whose `resolution_date` is before
 | 4 | `fbe pick` | Reads a backtest's `scores.json`, shows the models as A/B/C, applies the rule, then reveals the mapping. Calls no model. |
 | 5 | `fbe live` | Forecasts one round, fits Platt on this model's resolved history, writes and validates the three files under `out/`. |
 | 6 | `fbe validate` | Checks one forecast file's schema and coverage. |
-| 7 | `fbe search` | Live only. Forecasts a round with Anthropic's web search tool on, writes one extra file under `out/search/`. `--pilot K` measures cost first and writes no forecast file. |
+| 7 | `fbe search` | Live only. Forecasts a round with Anthropic's web search tool on, writes one extra file under `out/search/`. `--pilot K` measures cost first and writes no forecast file. `--kinds dataset --fill-from <raw file>` searches only the dataset questions and copies raw for the rest, with a local no-search control. |
 
 ## The idea
 

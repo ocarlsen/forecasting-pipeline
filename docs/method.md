@@ -73,6 +73,11 @@ do not exist yet. Its forecasts go to `runs/history_search.jsonl` and never ente
 `runs/history.jsonl`, which is the `raw` arm's Platt training pool. Its file takes number 2, the
 control slot, in a separate `out/search/` directory.
 
+`--kinds dataset` (or `market`) searches only that kind and fills the rest of the file from the
+round's raw file; a local-only no-search arm with the same system prompt and effort separates the
+effect of search from the effect of effort and prompt. The pre-registered analysis is in
+[search-experiment.md](search-experiment.md).
+
 ## No web access
 
 The forecast prompt gives the model the question, background, resolution criteria, the freeze
