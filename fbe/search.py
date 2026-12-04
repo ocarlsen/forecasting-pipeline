@@ -52,6 +52,8 @@ NOSEARCH_ADDENDUM = " Web search is not available for this call; answer from the
 # `fbe search` refuses a run when more than this share of the questions that searched had every
 # search fail (zero results returned, or only error objects).
 MAX_SEARCH_FAILED_FRACTION = 0.25
+# The 25% rule only refuses once at least this many questions searched; below it, it warns.
+MIN_SEARCHED_FOR_FAIL_RULE = 10
 
 
 def search_tool(max_searches: int) -> dict:

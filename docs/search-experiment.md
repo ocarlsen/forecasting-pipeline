@@ -24,15 +24,39 @@ by us.
 
 ## Primary analysis
 
-- Questions: dataset questions of the round.
-- Comparison: the search arm minus the raw arm, in plain Brier score, on the 7-day and the 30-day
-  horizons (each its own result).
-- Interval: a paired bootstrap clustered by question id (all horizons of a question are resampled
-  together), 4,000 draws, a 95% interval.
-- Looks: one look only, on or after 2027-01-12, after the 30-day horizon of the 2026-12-06 round has
-  resolved and published.
-- Significant means the interval excludes zero. A difference whose interval includes zero is
+This plan was fixed on 2026-12-04 and is committed before the round's questions are released.
+
+- One primary result: dataset questions, the search arm minus the raw arm, in plain Brier score,
+  pooled over the 7-day and the 30-day horizons together.
+- Interval: a paired bootstrap clustered by question id (all horizons of a question move
+  together), 4,000 draws, a percentile 95% interval, seed 1, computed with `paired_bootstrap` in
+  `scripts/bootstrap.py` (`random.Random(1)`).
+- The 7-day-only and the 30-day-only differences are secondary and descriptive.
+- Significant means the primary interval excludes zero. An interval that includes zero is
   reported as not distinguishable from zero, not as "no effect".
+- The result is an effect of "the search arm": search plus medium effort plus the search prompt.
+  It is not reported as an effect of search alone. The no-search medium arm is what separates
+  them, and that comparison is secondary.
+
+### Inclusion
+
+- Rows resolved in FRI's published resolution set for the 2026-12-06 round, as downloaded on the
+  look date. Unresolved rows are excluded.
+- Questions whose search-arm or raw-arm answer failed (the imputed 0.5) are excluded from the
+  paired comparison, and their number is counted in the report.
+- Questions where search failed (see below) stay in.
+
+### Looks
+
+- One look, on or after 2027-01-12, after the 30-day horizon of the round has resolved and
+  published.
+- FRI's preliminary leaderboard will show the hybrid file's and the raw file's dataset scores
+  earlier. That view is not the analysis and changes nothing in this plan.
+
+### Later rounds
+
+This plan covers the 2026-12-06 round alone. Any pooling with later rounds is a new plan, written
+before that round's data resolves. A null result here is reported as null.
 
 ## Secondary analyses
 
@@ -48,6 +72,7 @@ All are descriptive, at the same look, with the same bootstrap:
 The search-failure rate is reported next to every result: questions with searches, with zero
 searches and with failed searches (zero results returned, or only errors), from `usage.json`.
 Questions where search failed stay in the primary analysis; they are not dropped or imputed.
+The search file's failed-search refusal needs `--allow-failed-searches`, and a run that used it says so in the report.
 
 ## Notes
 

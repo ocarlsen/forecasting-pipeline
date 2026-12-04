@@ -45,7 +45,7 @@ fbe validate out/2026-11-08.ocarlsen.1.json
 | `fbe backtest` | `--models` (comma-separated ids), `--max-usd` | `--sets`, `--sample N`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures` |
 | `fbe pick` | `--run` (a backtest run dir) | `--seed` (default 7; shuffles the A/B/C labels) |
 | `fbe live` | `--model`, `--date`, `--org`, `--anon-org`, `--max-usd` | `--public-arm` (default `raw`), `--anon-slug SLUG`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--from-raw RUN_DIR` |
-| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--kinds {all,dataset,market}` (default `all`), `--fill-from PATH`, `--nosearch-arm` / `--no-nosearch-arm`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--resume-nosearch-batch ID` |
+| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--kinds {all,dataset,market}` (default `all`), `--fill-from PATH`, `--nosearch-arm` / `--no-nosearch-arm`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--resume-nosearch-batch ID`, `--allow-failed-searches` |
 | `fbe validate` | `FILE` | |
 
 `plan` takes `--model`; `backtest` takes `--models`. Both accept a comma-separated list.
@@ -158,7 +158,7 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   `--fill-from PATH`, the public raw file `fbe live` wrote for the same round (for example
   `out/<date>.<slug>.1.json`); it is refused (exit 2) before any paid call, cost gate or run dir
   unless the file parses with the writer's validation for the same question set, its `question_set`
-  matches, its `model` ends with `(raw)`, and it has a forecast for every row that is not searched
+  matches, its `model` is exactly `<--model> (raw)`, it is not under `out/dryrun/` (unless the run is a `--dry-run`), and it has a forecast for every row that is not searched
   (a market id, or a dataset id plus resolution date). The search file then holds the search
   forecast for the selected rows and the copied raw value for the rest (reasoning
   `raw arm (copied, not searched)`); everything else about it is as below. Only the selected rows
@@ -176,7 +176,13 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   control never delays the file; its failures are printed and recorded in `usage.json`, not
   blocking. Its ceiling (no search allowance) is added to the search ceiling for `--max-usd`, and
   `usage.json` has a separate `nosearch_medium` entry plus `total_actual_usd`.
-  `--resume-nosearch-batch ID` resumes its batch.
+  `--resume-nosearch-batch ID` resumes its batch. On a non-pilot run it is refused (exit 2, before
+  any call) unless `--resume-batch` is given too; pass both ids from the run dir, `batch_id.txt`
+  (search) and `nosearch/batch_id.txt` (no-search). A non-pilot rerun is refused after the due date
+  in UTC (the live date guard), so the no-search batch must be collected on the due date. The
+  no-search resume applies the same check as `fbe live`: if the batch id given is a search batch
+  (any reply used a server tool), the no-search arm stops with a warning and writes nothing for
+  itself; the search file already written is untouched.
 - **Search health.** For every question the log records the number of `web_search_tool_result`
   blocks, the results returned in them, the web search error codes and any error in a
   `code_execution_tool_result` block (the dynamic-filtering step: an `error_code`, or a nonzero
@@ -184,12 +190,14 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   reports web search requests; its search "failed" when it searched but got zero results or only
   errors. The run prints and `usage.json` records: questions with searches, with zero searches,
   with failed searches, total results. A non-pilot run is refused (exit 2) when more than 25% of the
-  questions that searched had failed searches, unless `--allow-failures`.
+  questions that searched had failed searches, and at least 10 questions searched (below 10 it only
+  warns). Only `--allow-failed-searches` waives this refusal; `--allow-failures` does not.
 - **Output.** One file, arm `search`, `model` `"<model-id> (search)"`, file number 2, with
   `--anon-org` as both `organization` and `model_organization`. It goes to `out/search/` (or
   `out/dryrun/search/` under `--dry-run`) so it can never overwrite the control file `fbe live`
   writes in `out/`. Its forecasts are appended to `runs/history_search.jsonl`, never to
-  `runs/history.jsonl`. `search_log.json` holds each question's queries and result URLs with
+  `runs/history.jsonl`; questions whose answer failed (imputed 0.5 in the FRI file) are left out of
+  the history, as in the no-search arm, and listed in the run dir's `search_failed_questions.json`. `search_log.json` holds each question's queries and result URLs with
   `page_age` when present, plus the counts above.
 
 ## A dataset-only search round
