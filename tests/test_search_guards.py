@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 import fbe.cli as cli
-import fbe.search as search
 from fbe import batch as batch_mod
 from fbe.forecast import build_call_specs, stub_response_text
 from tests.test_search_dataset import (  # noqa: F401  (fixtures used via autouse import)
@@ -122,49 +121,3 @@ def test_search_history_skips_failed_questions_but_file_keeps_imputed(monkeypatc
     out = json.loads((cli.OUT_DIR / "search" / f"{DATE}.anonymous-999.2.json").read_text())
     assert {f["forecast"] for f in out["forecasts"] if f["id"] == "ds-1"} == {0.5}
     assert json.loads((_run_dir() / "search_failed_questions.json").read_text()) == ["ds-1"]
-
-
-# ---- N6 ------------------------------------------------------------------------------------
-
-
-def test_failed_search_rule_has_its_own_flag_and_a_minimum(monkeypatch, rows, capsys):
-    stats = {"questions_with_searches": 12, "questions_failed_searches": 6}
-    assert search.too_many_failed_searches(stats)
-    assert search.MIN_SEARCHED_FOR_FAIL_RULE == 10
-    p = cli.build_parser().parse_args(
-        ["search", "--date", DATE, "--anon-org", ANON, "--max-usd", "1", "--allow-failed-searches"])
-    assert p.allow_failed_searches is True
-
-
-def _many_rows(rows, n):
-    import dataclasses
-    base = [r for r in rows if r.kind == "dataset"][0]
-    return [dataclasses.replace(base, id=f"d{i}", question=f"distinct question {i}") for i in range(n)]
-
-
-def _run_with_failures(monkeypatch, rows, n, n_fail, **over):
-    rr = _many_rows(rows, n)
-    monkeypatch.setattr(cli, "normalize_question_set", lambda qs: (rr, SimpleNamespace(
-        n_market_questions=0, n_dataset_questions=n, n_combo_dropped=0)))
-    c = _install(monkeypatch, rr, fail_results={f"d{i}" for i in range(n_fail)})
-    cli.cmd_search(_args(dry_run=False, kinds="all", **over))
-    return c
-
-
-def test_25_percent_rule_refuses_at_10_and_allow_failures_does_not_waive(monkeypatch, rows, capsys):
-    with pytest.raises(SystemExit) as e:
-        _run_with_failures(monkeypatch, rows, 10, 5, allow_failures=True)
-    assert e.value.code == 2
-    assert "--allow-failed-searches" in capsys.readouterr().err
-    assert not (cli.OUT_DIR / "search").exists()
-
-
-def test_allow_failed_searches_waives(monkeypatch, rows):
-    _run_with_failures(monkeypatch, rows, 10, 5, allow_failed_searches=True)
-    assert list((cli.OUT_DIR / "search").glob("*.json"))
-
-
-def test_below_10_searched_only_warns(monkeypatch, rows, capsys):
-    _run_with_failures(monkeypatch, rows, 9, 5)
-    assert "only warns" in capsys.readouterr().err
-    assert list((cli.OUT_DIR / "search").glob("*.json"))

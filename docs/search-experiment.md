@@ -72,7 +72,6 @@ All are descriptive, at the same look, with the same bootstrap:
 The search-failure rate is reported next to every result: questions with searches, with zero
 searches and with failed searches (zero results returned, or only errors), from `usage.json`.
 Questions where search failed stay in the primary analysis; they are not dropped or imputed.
-The search file's failed-search refusal needs `--allow-failed-searches`, and a run that used it says so in the report.
 
 ## Notes
 

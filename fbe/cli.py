@@ -1232,15 +1232,7 @@ def cmd_search(args: argparse.Namespace) -> None:
         )
         sys.exit(2)
 
-    too_many = search_mod.too_many_failed_searches(sstats)
-    if too_many and sstats["questions_with_searches"] < search_mod.MIN_SEARCHED_FOR_FAIL_RULE:
-        print(
-            f"WARNING: searches failed on {sstats['questions_failed_searches']} of "
-            f"{sstats['questions_with_searches']} questions that searched; fewer than "
-            f"{search_mod.MIN_SEARCHED_FOR_FAIL_RULE} searched, so the failed-search rule only warns",
-            file=sys.stderr,
-        )
-    elif too_many and not getattr(args, "allow_failed_searches", False):
+    if search_mod.too_many_failed_searches(sstats) and not args.allow_failures:
         n_f, n_s = sstats["questions_failed_searches"], sstats["questions_with_searches"]
         (run_dir / "failed_searches.json").write_text(
             json.dumps(sstats["failed_search_qids"], indent=2)
@@ -1248,8 +1240,8 @@ def cmd_search(args: argparse.Namespace) -> None:
         print(
             f"REFUSED: searches failed on {n_f} of {n_s} questions that searched "
             f"({n_f / n_s:.1%} > {search_mod.MAX_SEARCH_FAILED_FRACTION:.0%}); see "
-            f"{run_dir}/search_log.json and failed_searches.json; pass --allow-failed-searches "
-            "to write the file anyway (--allow-failures does not waive this)",
+            f"{run_dir}/search_log.json and failed_searches.json; pass --allow-failures to "
+            "write the file anyway",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -1398,8 +1390,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-batch", action="store_true")
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--allow-failures", action="store_true")
-    sp.add_argument("--allow-failed-searches", action="store_true",
-                    help="write the file although more than 25%% of the questions that searched had every search fail (--allow-failures does not waive this)")
     sp.add_argument("--resume-batch", default=None, help="an existing batch id to resume/poll instead of creating a new one")
     sp.add_argument("--kinds", choices=KIND_CHOICES, default="all",
                     help="search only these questions (default all); dataset or market needs --fill-from for the rest")

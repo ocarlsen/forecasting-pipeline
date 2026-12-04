@@ -45,7 +45,7 @@ fbe validate out/2026-11-08.ocarlsen.1.json
 | `fbe backtest` | `--models` (comma-separated ids), `--max-usd` | `--sets`, `--sample N`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures` |
 | `fbe pick` | `--run` (a backtest run dir) | `--seed` (default 7; shuffles the A/B/C labels) |
 | `fbe live` | `--model`, `--date`, `--org`, `--anon-org`, `--max-usd` | `--public-arm` (default `raw`), `--anon-slug SLUG`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--from-raw RUN_DIR` |
-| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--kinds {all,dataset,market}` (default `all`), `--fill-from PATH`, `--nosearch-arm` / `--no-nosearch-arm`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--resume-nosearch-batch ID`, `--allow-failed-searches` |
+| `fbe search` | `--date`, `--anon-org`, `--max-usd` | `--model` (default `claude-opus-5-5`), `--anon-slug SLUG`, `--max-searches N` (default 2), `--pilot K`, `--kinds {all,dataset,market}` (default `all`), `--fill-from PATH`, `--nosearch-arm` / `--no-nosearch-arm`, `--seed` (default 42), `--no-batch`, `--dry-run`, `--allow-failures`, `--resume-batch ID`, `--resume-nosearch-batch ID` |
 | `fbe validate` | `FILE` | |
 
 `plan` takes `--model`; `backtest` takes `--models`. Both accept a comma-separated list.
@@ -190,8 +190,7 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   reports web search requests; its search "failed" when it searched but got zero results or only
   errors. The run prints and `usage.json` records: questions with searches, with zero searches,
   with failed searches, total results. A non-pilot run is refused (exit 2) when more than 25% of the
-  questions that searched had failed searches, and at least 10 questions searched (below 10 it only
-  warns). Only `--allow-failed-searches` waives this refusal; `--allow-failures` does not.
+  questions that searched had failed searches, unless `--allow-failures`.
 - **Output.** One file, arm `search`, `model` `"<model-id> (search)"`, file number 2, with
   `--anon-org` as both `organization` and `model_organization`. It goes to `out/search/` (or
   `out/dryrun/search/` under `--dry-run`) so it can never overwrite the control file `fbe live`
