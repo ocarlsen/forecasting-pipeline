@@ -865,7 +865,10 @@ def _fmt_mean(m: float | None) -> str:
     return f"${m:.4f}" if m is not None else "overall mean"
 
 
-def _load_fill_from(path_str: str, qset_name: str, rows, selected_qids: set[str]) -> dict:
+def _load_fill_from(
+    path_str: str, qset_name: str, rows, selected_qids: set[str],
+    model_id: str | None = None, dry_run: bool = True,
+) -> dict:
     """Validate the raw file named by --fill-from and return {(id, resolution_date): forecast}
     for every row NOT selected for search. Refuses (exit 2) before any paid call."""
     path = Path(path_str)
@@ -874,6 +877,11 @@ def _load_fill_from(path_str: str, qset_name: str, rows, selected_qids: set[str]
         print(f"REFUSED: --fill-from {path}: {msg}", file=sys.stderr)
         sys.exit(2)
 
+    if not dry_run:
+        dry_dir = (OUT_DIR / DRYRUN_OUT_SUBDIR).resolve()
+        if dry_dir == path.resolve() or dry_dir in path.resolve().parents:
+            refuse(f"this is under the dry-run output directory {dry_dir}; stub forecasts are "
+                   "never a real raw file")
     if not path.is_file():
         refuse("file not found")
     try:
@@ -895,6 +903,9 @@ def _load_fill_from(path_str: str, qset_name: str, rows, selected_qids: set[str]
         refuse(f"fails the writer's validation for this question set: {e}")
     if not str(data["model"]).endswith("(raw)"):
         refuse(f"model is {data['model']!r}; it must be the raw arm's file (model ends with '(raw)')")
+    if model_id is not None and data["model"] != f"{model_id} (raw)":
+        refuse(f"model is {data['model']!r}; it must be exactly {model_id + ' (raw)'!r} "
+               "(the same --model, raw arm)")
     if data["question_set"] != qset_name:
         refuse(f"question_set is {data['question_set']!r}, not {qset_name!r}")
     have = {(f["id"], f["resolution_date"]): float(f["forecast"]) for f in data["forecasts"]}
@@ -957,6 +968,13 @@ def _run_nosearch_arm(model, specs, sel_rows, args, run_dir: Path, est) -> dict:
             outcome = batch_mod.run_sync(client, specs, model, build_params=build)
         else:
             outcome = batch_mod.run_batch(client, specs, model, run_dir=sub, build_params=build)
+        n_search = batch_mod.search_batch_error_count(outcome)
+        if n_search:  # same marker as `_refuse_if_search_batch`; raises (not exits) so only this arm stops
+            raise RuntimeError(
+                f"REFUSED: {n_search} reply(ies) used a server tool "
+                f"({batch_mod.NON_SEARCH_BATCH_ERROR!r}); the batch id given as the no-search batch "
+                "is a search batch. Nothing was written for the no-search arm"
+            )
     _write_raw_responses(
         run_dir / "nosearch_responses.json", outcome, args.dry_run, args.model, args.date,
         arm="nosearch_medium",
@@ -1039,6 +1057,14 @@ def cmd_search(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+    if pilot is None and getattr(args, "resume_nosearch_batch", None) and not args.resume_batch:
+        print(
+            "REFUSED: --resume-nosearch-batch needs --resume-batch too on a non-pilot run (a rerun "
+            "without the search batch id would start a new, paid search batch); pass both ids from "
+            "the run dir: batch_id.txt (search) and nosearch/batch_id.txt (no-search)",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     nosearch = getattr(args, "nosearch_arm", None)
     if nosearch is None:
         nosearch = pilot is None and kinds != "all"
@@ -1072,7 +1098,9 @@ def cmd_search(args: argparse.Namespace) -> None:
     qset_name = qset.get("question_set", f"{args.date}-llm.json")
     fill_values: dict = {}
     if fill_from:  # validated before any cost gate, run dir or paid call
-        fill_values = _load_fill_from(fill_from, qset_name, all_rows, selected_qids)
+        fill_values = _load_fill_from(
+            fill_from, qset_name, all_rows, selected_qids, model_id=args.model, dry_run=args.dry_run
+        )
         print(f"Raw fill: {len(fill_values)} unselected row(s) copied from {fill_from}")
 
     use_batch = not args.no_batch
@@ -1249,6 +1277,8 @@ def cmd_search(args: argparse.Namespace) -> None:
         f"model_organization={args.anon_org!r})"
     )
 
+    # The imputed 0.5 stays in the FRI file but never enters the history, as in the no-search arm.
+    (run_dir / "search_failed_questions.json").write_text(json.dumps(sorted(failure_reasons), indent=2))
     # Search forecasts go to their own history file, never runs/history.jsonl (the raw arm's
     # Platt training pool). Only searched rows: copied raw rows never enter it.
     history_path = SEARCH_DRYRUN_HISTORY_PATH if args.dry_run else SEARCH_HISTORY_PATH
@@ -1260,7 +1290,7 @@ def cmd_search(args: argparse.Namespace) -> None:
                 resolution_date=row.resolution_date,
                 raw_p=raw_by_qid[row.id][row.resolution_date], model_id=args.model,
             )
-            for row in sel_rows
+            for row in sel_rows if row.id not in failure_reasons
         ],
     )
     # The local control runs AFTER the file is written, so a slow or failed control batch
