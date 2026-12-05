@@ -867,7 +867,7 @@ def _fmt_mean(m: float | None) -> str:
 
 def _load_fill_from(
     path_str: str, qset_name: str, rows, selected_qids: set[str],
-    model_id: str | None = None, dry_run: bool = True,
+    model_id: str, dry_run: bool,
 ) -> dict:
     """Validate the raw file named by --fill-from and return {(id, resolution_date): forecast}
     for every row NOT selected for search. Refuses (exit 2) before any paid call."""
@@ -878,8 +878,10 @@ def _load_fill_from(
         sys.exit(2)
 
     if not dry_run:
+        # casefolded: macOS volumes are case-insensitive, so `Out/DryRun/x` is the same directory
         dry_dir = (OUT_DIR / DRYRUN_OUT_SUBDIR).resolve()
-        if dry_dir == path.resolve() or dry_dir in path.resolve().parents:
+        fold = lambda p: Path(str(p).casefold())  # noqa: E731
+        if fold(dry_dir) == fold(path.resolve()) or fold(dry_dir) in fold(path.resolve()).parents:
             refuse(f"this is under the dry-run output directory {dry_dir}; stub forecasts are "
                    "never a real raw file")
     if not path.is_file():
@@ -903,7 +905,7 @@ def _load_fill_from(
         refuse(f"fails the writer's validation for this question set: {e}")
     if not str(data["model"]).endswith("(raw)"):
         refuse(f"model is {data['model']!r}; it must be the raw arm's file (model ends with '(raw)')")
-    if model_id is not None and data["model"] != f"{model_id} (raw)":
+    if data["model"] != f"{model_id} (raw)":
         refuse(f"model is {data['model']!r}; it must be exactly {model_id + ' (raw)'!r} "
                "(the same --model, raw arm)")
     if data["question_set"] != qset_name:
@@ -970,10 +972,17 @@ def _run_nosearch_arm(model, specs, sel_rows, args, run_dir: Path, est) -> dict:
             outcome = batch_mod.run_batch(client, specs, model, run_dir=sub, build_params=build)
         n_search = batch_mod.search_batch_error_count(outcome)
         if n_search:  # same marker as `_refuse_if_search_batch`; raises (not exits) so only this arm stops
+            # the resume just wrote the wrong id and map into the run dir; never leave them
+            # where a rerun would read them as this arm's batch
+            for name in ("batch_id.txt", "batch_id_map.json"):
+                f = sub / name
+                if f.exists():
+                    f.replace(sub / (name + ".refused"))
             raise RuntimeError(
                 f"REFUSED: {n_search} reply(ies) used a server tool "
                 f"({batch_mod.NON_SEARCH_BATCH_ERROR!r}); the batch id given as the no-search batch "
-                "is a search batch. Nothing was written for the no-search arm"
+                "is a search batch. Nothing was written for the no-search arm (its batch_id files were "
+                "renamed to *.refused)"
             )
     _write_raw_responses(
         run_dir / "nosearch_responses.json", outcome, args.dry_run, args.model, args.date,

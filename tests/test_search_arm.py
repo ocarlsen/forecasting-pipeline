@@ -55,7 +55,7 @@ def test_search_request_has_tool_and_search_instructions(specs):
         p = search.build_search_request_params(spec, model, max_searches=3)
         assert p["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}]
         assert p["system"] == search.SEARCH_SYSTEM_INSTRUCTIONS
-        assert "may use web search" in p["system"]
+        assert "run at least one web search" in p["system"]
         assert "no access to any tool" not in p["system"]
         assert p["messages"][0]["content"] == build_prompt(spec)
         assert p["output_config"]["format"]["schema"] == output_schema(spec)
@@ -257,7 +257,7 @@ def test_ceiling_includes_search_fee_and_allowance_and_cap_refuses(specs, use_ba
     n = base.n_calls
     expected = base.ceiling_usd + n * 2 * 0.01 + n * 2 * search.SEARCH_RESULT_TOKENS_PER_SEARCH * price_in / 1e6
     assert est.ceiling_usd == pytest.approx(expected)
-    assert search.SEARCH_RESULT_TOKENS_PER_SEARCH == 30_000
+    assert search.SEARCH_RESULT_TOKENS_PER_SEARCH == 60_000
     enforce_cap(est, est.ceiling_usd + 0.01)
     with pytest.raises(CostCapExceededError):
         enforce_cap(est, est.ceiling_usd - 0.01)
