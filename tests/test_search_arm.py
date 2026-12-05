@@ -55,7 +55,7 @@ def test_search_request_has_tool_and_search_instructions(specs):
         p = search.build_search_request_params(spec, model, max_searches=3)
         assert p["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}]
         assert p["system"] == search.SEARCH_SYSTEM_INSTRUCTIONS
-        assert "may use web search" in p["system"]
+        assert "run at least one web search" in p["system"]
         assert "no access to any tool" not in p["system"]
         assert p["messages"][0]["content"] == build_prompt(spec)
         assert p["output_config"]["format"]["schema"] == output_schema(spec)
