@@ -30,7 +30,7 @@ SEARCH_FEE_USD = 0.01
 
 # Conservative allowance of search-result input tokens per allowed search, so the --max-usd
 # gate stays a true ceiling. Priced at the model's input rate (batch-discounted when batching).
-SEARCH_RESULT_TOKENS_PER_SEARCH = 30_000
+SEARCH_RESULT_TOKENS_PER_SEARCH = 60_000
 
 SEARCH_SYSTEM_INSTRUCTIONS = (
     "You are a careful, calibrated forecaster for the ForecastBench benchmark. You will be "

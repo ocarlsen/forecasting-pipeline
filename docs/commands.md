@@ -26,12 +26,12 @@ fbe live --model claude-haiku-4-5 --date 2026-11-08 \
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
            --max-usd 10 --pilot 10                          # cost pilot, any date, no forecast file
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
-           --max-usd 130                                    # due date only; writes out/search/<date>.anonymous-999.2.json
-                                                            # 130 is above the batch ceiling of a 250+250 Opus 5.5 round
-                                                            # (~$120 plus base input; ~$235 with --no-batch)
+           --max-usd 190                                    # due date only; writes out/search/<date>.anonymous-999.2.json
+                                                            # 190 is above the batch ceiling of a 250+250 Opus 5.5 round
+                                                            # (~$181 with --max-searches 2; ~$352 with --no-batch)
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
            --kinds dataset --fill-from out/2026-11-22.ocarlsen.1.json \
-           --max-usd 100                                    # dataset questions only (search + the local no-search
+           --max-usd 130                                    # dataset questions only (search + the local no-search
                                                             # control); the other rows are copied from the raw file
 fbe search --model claude-opus-5-5 --date 2026-11-22 --anon-org "Anonymous 999" \
            --kinds dataset --max-usd 20 --pilot 8           # partial-search pilot: no --fill-from needed
@@ -135,7 +135,7 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   the projected cost of the full set (market and dataset scaled separately), the number of
   `pause_turn` stops and the number of failures.
 - **Cost ceiling.** `--max-usd` gates the token ceiling plus, per call, `--max-searches` times
-  $0.01 plus an allowance of 30,000 search-result input tokens per allowed search at the model's
+  $0.01 plus an allowance of 60,000 search-result input tokens per allowed search at the model's
   input rate (batch-discounted when batching). The actual cost adds $0.01 per
   `web_search_requests` reported in the response usage. `usage.json` records searches and the
   search fee separately.
@@ -204,16 +204,16 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
 
 Budget allows searching only part of a round, and dataset questions are cheaper and resolve within
 weeks, so a live round can search just those. A full 250-dataset-question Opus 5.5 round with the
-no-search control has a batch ceiling of about $96.5 ($65.7 search + $30.7 control, computed
+no-search control has a batch ceiling of about $126.5 ($95.7 search + $30.7 control, computed
 from the constants in `fbe/search.py` and `fbe/cost.py` on the 2026-11-22 set, with `--max-searches 2`),
-so use `--max-usd 100`. In order:
+so use `--max-usd 130`. In order:
 
 ```bash
 # 1. as usual, fbe live writes the three files, raw (.1) is the public one
 fbe live --model claude-opus-5-5 --date <due> --org <name> --anon-org "Anonymous 999" --max-usd 60
 # 2. on the due date (UTC), search the dataset questions and copy raw for the rest
 fbe search --model claude-opus-5-5 --date <due> --anon-org "Anonymous 999" \
-           --kinds dataset --fill-from out/<due>.<name-slug>.1.json --max-usd 100
+           --kinds dataset --fill-from out/<due>.<name-slug>.1.json --max-usd 130
 ```
 
 The analysis plan is in [search-experiment.md](search-experiment.md).
