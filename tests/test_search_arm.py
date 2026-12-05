@@ -257,7 +257,7 @@ def test_ceiling_includes_search_fee_and_allowance_and_cap_refuses(specs, use_ba
     n = base.n_calls
     expected = base.ceiling_usd + n * 2 * 0.01 + n * 2 * search.SEARCH_RESULT_TOKENS_PER_SEARCH * price_in / 1e6
     assert est.ceiling_usd == pytest.approx(expected)
-    assert search.SEARCH_RESULT_TOKENS_PER_SEARCH == 30_000
+    assert search.SEARCH_RESULT_TOKENS_PER_SEARCH == 60_000
     enforce_cap(est, est.ceiling_usd + 0.01)
     with pytest.raises(CostCapExceededError):
         enforce_cap(est, est.ceiling_usd - 0.01)
