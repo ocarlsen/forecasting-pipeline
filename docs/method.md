@@ -64,8 +64,8 @@ Cutoffs were read from those pages on 2026-10-27.
 ## The search arm
 
 `fbe search` adds a web-search arm to live rounds only. It uses the `raw` arm's model, prompt and
-output schema, with Anthropic's server-side web search tool on and system instructions that say
-the model may search. It runs at medium effort (raw runs at the model's default, low for Opus 5.5, at which the model skipped the search in smoke calls), so the two arms differ in effort as well as search. It is not calibrated: its probability is the model's own, like `raw`.
+output schema, with Anthropic's server-side web search tool on and system instructions that tell
+the model to run at least one web search before answering. It runs at medium effort (raw runs at the model's default, low for Opus 5.5, at which the model skipped the search in smoke calls), so the two arms differ in effort as well as search. It is not calibrated: its probability is the model's own, like `raw`.
 
 A backtest cannot measure it. Search on a past date can see the outcomes, so the arm is refused
 unless the date is today in UTC, when the round's set has just been published and the outcomes
@@ -74,8 +74,8 @@ do not exist yet. Its forecasts go to `runs/history_search.jsonl` and never ente
 control slot, in a separate `out/search/` directory.
 
 `--kinds dataset` (or `market`) searches only that kind and fills the rest of the file from the
-round's raw file; a local-only no-search arm with the same system prompt and effort separates the
-effect of search from the effect of effort and prompt. The pre-registered analysis is in
+round's raw file; a local-only no-search arm separates the
+effect of search from the effect of effort and prompt; its system prompt is the search arm's plus one addendum that says search is unavailable and overrides the instruction to search, and nothing else differs. The pre-registered analysis is in
 [search-experiment.md](search-experiment.md).
 
 ## No web access

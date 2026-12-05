@@ -36,8 +36,8 @@ SEARCH_SYSTEM_INSTRUCTIONS = (
     "You are a careful, calibrated forecaster for the ForecastBench benchmark. You will be "
     "given one question (or, for a dataset question, several resolution dates for the same "
     "underlying question) with its background, resolution criteria, and the most recently "
-    "observed/market value as of the freeze date. You may use web search to find current "
-    "information relevant to the question. Respond ONLY with your best-calibrated "
+    "observed/market value as of the freeze date. Before answering, run at least one web search "
+    "for the most recent value, price or news relevant to the question. Respond ONLY with your best-calibrated "
     "probability that the question resolves YES (or, for a numeric/threshold dataset question, "
     "that the stated condition holds), for each resolution date asked. Use the full [0,1] range; "
     "do not default to 0.5 out of caution."
@@ -45,9 +45,12 @@ SEARCH_SYSTEM_INSTRUCTIONS = (
 
 
 # The no-search medium arm (a local control, never an FRI file) sends SEARCH_SYSTEM_INSTRUCTIONS,
-# which tells the model it may search, so it gets this one extra sentence. That is the only
-# difference between its system prompt and the search arm's.
-NOSEARCH_ADDENDUM = " Web search is not available for this call; answer from the information given."
+# which tells the model to search, so it gets this one extra sentence overriding that. That is
+# the only difference between its system prompt and the search arm's.
+NOSEARCH_ADDENDUM = (
+    " Web search is not available for this call; ignore the instruction to search and answer "
+    "from the information given."
+)
 
 # `fbe search` refuses a run when more than this share of the questions that searched had every
 # search fail (zero results returned, or only error objects).

@@ -168,8 +168,8 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   other than `all`; `--no-nosearch-arm` turns it off, `--nosearch-arm` turns it on in a pilot. For
   the same selected questions it runs a second batch with the search arm's system prompt, the same
   medium effort and no tools. The prompts differ by one sentence: because
-  `SEARCH_SYSTEM_INSTRUCTIONS` says the model may search, the control's prompt ends with
-  "Web search is not available for this call; answer from the information given." Its results are
+  `SEARCH_SYSTEM_INSTRUCTIONS` tells the model to run at least one web search, the control's prompt ends with
+  "Web search is not available for this call; ignore the instruction to search and answer from the information given." Its results are
   LOCAL ONLY and never an FRI file: `nosearch_responses.json` and `nosearch_forecasts.json` in the
   run dir, and `runs/history_nosearch_medium.jsonl` (failed questions are listed in the forecasts
   file and left out of the history). It runs after the search file is written, so a slow or failed
@@ -182,7 +182,8 @@ question. `fbe live` and `fbe backtest` are unchanged and never attach a tool.
   in UTC (the live date guard), so the no-search batch must be collected on the due date. The
   no-search resume applies the same check as `fbe live`: if the batch id given is a search batch
   (any reply used a server tool), the no-search arm stops with a warning and writes nothing for
-  itself; the search file already written is untouched.
+  itself (the `batch_id.txt` and `batch_id_map.json` the resume wrote in `nosearch/` are renamed
+  to `*.refused`, so the run dir never offers the wrong id); the search file already written is untouched.
 - **Search health.** For every question the log records the number of `web_search_tool_result`
   blocks, the results returned in them, the web search error codes and any error in a
   `code_execution_tool_result` block (the dynamic-filtering step: an `error_code`, or a nonzero
