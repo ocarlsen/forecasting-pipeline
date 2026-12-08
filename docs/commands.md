@@ -219,7 +219,8 @@ fbe search --model claude-opus-5-5 --date <due> --anon-org "Anonymous 999" \
 To search every question instead, use `--kinds all` (no `--fill-from`) and turn the control on
 with `--nosearch-arm`, which is off by default for `--kinds all`. On the 2026-12-06 set (245
 market + 250 dataset questions) that ceiling is about $229.9 ($179.3 search + $50.6 control), so
-use `--max-usd 235`. The ceiling is a worst case; the 2026-12-06 dataset run cost 19% of its own.
+use `--max-usd 245`: a 250 + 250 set's ceiling is about $232 to $237. The ceiling is a worst case;
+the 2026-12-06 dataset run (search + control) cost 16.6% of its own ($21.05 of $126.46).
 
 The analysis plan is in [search-experiment.md](search-experiment.md).
 

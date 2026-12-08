@@ -1,6 +1,6 @@
 # Search experiment: analysis plan
 
-This plan is written before any question of the rounds it covers has resolved. It fixes what is
+This plan is written before any row used in its analyses has resolved. It fixes what is
 compared and when, so the result cannot be chosen after the data is seen.
 
 History: the plan was first fixed on 2026-12-04 for the 2026-12-06 round alone (commit 0fc2033).
@@ -32,7 +32,13 @@ What each round searches:
   market rows, so its FRI score is not the search arm's score.
 - **2026-12-20**: dataset and market questions (`fbe search --kinds all --nosearch-arm`). All
   three arms cover both kinds. The market rows are an exploratory arm (see below), not part of
-  the primary.
+  the primary. The search arm will be run in this round.
+
+Run directories used: for 2026-12-06, the search run `20261206T003704Z-search-2026-12-06` (the
+resumed run: its search file, `search_log.json` and `search_failed_questions.json` are identical
+to the first attempt's, and it alone holds the no-search arm's forecasts) and the live run
+`20261206T001722Z-live-2026-12-06`. For 2026-12-20, the live run and the search run that wrote
+the files uploaded to FRI, recorded in this file when the round is uploaded.
 
 The comparisons below use rows scored by us, never FRI's scores.
 
@@ -46,7 +52,8 @@ pooled over both rounds and over the 7-day and the 30-day horizons together.
 - Interval: a paired bootstrap clustered by question id ACROSS rounds: a dataset question that
   appears in both rounds is one cluster holding all its rows from both rounds (its rounds and
   horizons move together). 4,000 draws, a percentile 95% interval, `random.Random(1)` as its
-  first and only use of that generator. Rows are sorted by (question id, round, resolution date)
+  first and only use of that generator, computed with `paired_bootstrap` in
+  `scripts/bootstrap.py` with the question id alone as the cluster key. Rows are sorted by (question id, round, resolution date)
   before any resampling, so the interval does not depend on file order.
 - Significant means the primary interval excludes zero. An interval that includes zero is
   reported as not distinguishable from zero, not as "no effect".
@@ -55,9 +62,10 @@ pooled over both rounds and over the 7-day and the 30-day horizons together.
   them, and that comparison is secondary.
 
 The analysis is one script, `scripts/search_experiment.py`; nothing else produces the primary
-result. It is extended to take both rounds before the look, to exactly this specification. It
-prints each resolution set's sha256 first and refuses (exit 2) if either set has no resolved
-due+30 dataset rows.
+result. It is extended to take both rounds before the look, to exactly this specification
+(issue #15). That work is developed and tested against synthetic fixtures only, and is merged
+before any real resolution set is passed to it. It prints each resolution set's sha256 first and
+refuses (exit 2) if either set has no resolved due+30 dataset rows.
 
 ### Inclusion
 
@@ -85,12 +93,24 @@ due+30 dataset rows.
 - FRI's preliminary leaderboard will show the submitted files' scores earlier. That view is not
   the analysis and changes nothing in this plan.
 
-### If the 2026-12-20 search arm is not submitted
+### If the 2026-12-20 round has no usable search arm
 
-If the 2026-12-20 search run is refused, or its search file is not uploaded to FRI, the round
-adds nothing to this experiment, and the primary is the 2026-12-06 round alone, exactly as fixed
-on 2026-12-04: same specification with one round, one look at the first download on or after
-2027-01-12 that contains the 2026-12-06 due+30 rows. This is decided before the round runs.
+The trigger is a state of the run directories, not a choice. The 2026-12-20 round enters the
+pooled primary if, and only if, both of these exist from runs on the 2026-12-20 due date (UTC):
+
+- a raw file written by a completed `fbe live` run, and
+- a search file covering every dataset question, written by a completed `fbe search` run without
+  `--allow-failures`.
+
+A cap refusal or other refusal followed by a successful rerun on the same due date is not a
+failure: the successful run counts. If either file does not exist, the primary is the 2026-12-06
+round alone, exactly as fixed on 2026-12-04 (same specification with one round, one look at the
+first download on or after 2027-01-12 that contains the 2026-12-06 due+30 rows). The cause is
+then committed to this file before 2026-12-27 (the first 2026-12-20 resolution) and stated in the
+report.
+
+If the search file exists but its market rows were not searched (for example a `--kinds dataset`
+run), the pooled primary stands and the market section reports that it has no data.
 
 ### Later rounds
 
@@ -121,8 +141,14 @@ The 2026-12-20 round also searches the market questions. This arm is exploratory
   are resolved in the resolution set downloaded at the look, plain Brier of search, raw and
   no-search medium, the differences search minus raw and search minus no-search medium with the
   same bootstrap (a fresh seed-1 generator each, clustered by question id), and the
-  market-copier (the freeze-date price) on the same rows for reference. Row and question counts,
-  and the count of market questions unresolved at the look, are reported with it.
+  market-copier (the freeze-date price) on the same rows for reference. Intervals are labelled
+  "descriptive interval". Row and question counts, and the count of market questions unresolved
+  at the look, are reported with it.
+- Caveats reported with it: the search arm is told to look for the most recent value, price or
+  news, so it can read a market price newer than the freeze-date price shown to every arm; a gap
+  between search and raw or the copier may be price freshness, not forecasting. Only markets
+  that close by the look are scored, a short-dated subset that is not representative of the
+  round's market questions.
 - The same failure exclusions as the primary apply, per question.
 - It is reported as "on these N rows", never as the search arm beating, tying or matching the
   market.
@@ -131,12 +157,17 @@ The 2026-12-20 round also searches the market questions. This arm is exploratory
 
 The search-failure rate is reported next to every result, per round and per kind: questions with
 searches, with zero searches and with failed searches (zero results returned, or only errors),
-from `usage.json`. Questions whose searches returned no results stay in the analysis if the
+from `usage.json` for the run totals and from `search_log.json` joined to the question set for
+the split by kind. Questions whose searches returned no results stay in the analysis if the
 answer parsed; they are not dropped or imputed.
 
 ## Notes
 
 - The no-search arm's failed parses are left out of its history file, so its comparisons use the
   questions it answered; the count is reported.
+- The intervals treat questions as independent. The two rounds' windows overlap (2026-12-06 to
+  2027-01-05 and 2026-12-20 to 2027-01-19) and different questions share drivers, so the
+  intervals are conditional on this five-week period and on question-level independence, and
+  may be too narrow.
 - Plain Brier here is our own score on resolved rows. It is not FRI's difficulty-adjusted index
   and is not compared with it.
