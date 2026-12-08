@@ -39,7 +39,8 @@ resumed run: its search file, `search_log.json` and `search_failed_questions.jso
 to the first attempt's, and it alone holds the no-search arm's forecasts) and the live run
 `20261206T001722Z-live-2026-12-06`. For 2026-12-20, the live run and the search run that wrote
 the files uploaded to FRI, and the run that holds the no-search arm's forecasts if a resume puts
-them in a different directory, all recorded in this file when the round is uploaded.
+them in a different directory, all recorded in this file when the round is uploaded, or when the
+resume completes if that is later, and before 2026-12-27.
 
 The comparisons below use rows scored by us, never FRI's scores.
 
@@ -108,8 +109,10 @@ failure: the successful run counts. If either condition is not met, the primary 
 round alone, exactly as fixed on 2026-12-04 (same specification with one round, one look at the
 first download on or after 2027-01-12 that contains the 2026-12-06 due+30 rows). The cause is
 then committed to this file before 2026-12-27 (the first 2026-12-20 resolution) and stated in the
-report. The 2026-12-20 round's results (its dataset comparisons and the market section) are then
-still reported at the 2027-01-26 look, as descriptive results outside the primary.
+report. Whatever of the 2026-12-20 round's results its files allow (its dataset comparisons and
+the market section, each computed on the 2026-12-20 round alone) are then still reported at the
+2027-01-26 look, as descriptive results outside the primary, with the missing parts named. No
+estimate pooling the two rounds is computed in that case.
 
 If the search file exists but its market rows were not searched (for example a `--kinds dataset`
 run), the pooled primary stands and the market section reports that it has no data.
