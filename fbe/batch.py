@@ -142,7 +142,8 @@ def uniform_batch_error(outcome: BatchOutcome) -> str | None:
 def _report_uniform_error(outcome: BatchOutcome) -> None:
     cause = uniform_batch_error(outcome)
     if cause:
-        print(f"[batch] all {len(outcome.errors)} requests errored: {cause}")
+        n = len(outcome.errors)
+        print(f"[batch] all {n} request{'' if n == 1 else 's'} errored: {cause}")
 
 
 def results_to_outcome(
