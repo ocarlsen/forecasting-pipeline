@@ -112,6 +112,39 @@ def _record_message(
         outcome.texts[qid] = text
 
 
+ERROR_MESSAGE_MAX = 300
+_CAUSE_PREFIX = "batch result type=errored ("
+
+
+def _error_cause(result) -> str:
+    """` (<error.type>: <message>)` from an errored batch result, or "" if it carries none."""
+    err = getattr(getattr(result, "error", None), "error", None)
+    etype = getattr(err, "type", None)
+    msg = getattr(err, "message", None)
+    if not etype and not msg:
+        return ""
+    msg = " ".join(str(msg or "").split())[:ERROR_MESSAGE_MAX]
+    return f" ({etype or 'error'}: {msg})"
+
+
+def uniform_batch_error(outcome: BatchOutcome) -> str | None:
+    """The shared `<type>: <message>` when EVERY request in the batch errored with the same
+    cause (at least one), else None."""
+    errs = set(outcome.errors.values())
+    if outcome.texts or not outcome.errors or len(errs) != 1:
+        return None
+    err = next(iter(errs))
+    if not (err.startswith(_CAUSE_PREFIX) and err.endswith(")")):
+        return None
+    return err[len(_CAUSE_PREFIX):-1]
+
+
+def _report_uniform_error(outcome: BatchOutcome) -> None:
+    cause = uniform_batch_error(outcome)
+    if cause:
+        print(f"[batch] all {len(outcome.errors)} requests errored: {cause}")
+
+
 def results_to_outcome(
     results, expected_ids: set[str], custom_id_to_qid: dict[str, str],
     server_tools: bool = False,
@@ -134,7 +167,7 @@ def results_to_outcome(
             _record_message(outcome, qid, r.result.message, server_tools)
         else:
             outcome.stop_reasons[qid] = None
-            outcome.errors[qid] = f"batch result type={rtype}"
+            outcome.errors[qid] = f"batch result type={rtype}" + _error_cause(r.result)
     for missing in expected_ids - seen:
         outcome.stop_reasons[missing] = None
         outcome.errors[missing] = "no batch result returned"
@@ -202,7 +235,9 @@ def run_batch(
                 f"--resume-batch {batch.id}"
             )
     results = client.messages.batches.results(batch.id)
-    return results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
+    outcome = results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
+    _report_uniform_error(outcome)
+    return outcome
 
 
 def run_batch_resume(
@@ -229,7 +264,9 @@ def run_batch_resume(
         if waited > max_wait_s:
             raise TimeoutError(f"batch {batch_id} did not end within {max_wait_s}s")
     results = client.messages.batches.results(batch_id)
-    return results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
+    outcome = results_to_outcome(results, {s.qid for s in specs}, id_map, server_tools)
+    _report_uniform_error(outcome)
+    return outcome
 
 
 def run_sync(
