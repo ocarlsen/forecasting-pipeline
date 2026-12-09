@@ -90,3 +90,11 @@ def test_run_batch_prints_one_line_summary(question_set, capsys):
     assert lines == [f"[batch] all {len(specs)} requests errored: "
                      "invalid_request_error: Your credit balance is too low"]
     assert len(out.errors) == len(specs)
+
+
+def test_one_request_summary_is_singular(capsys):
+    from fbe.batch import _report_uniform_error
+
+    _report_uniform_error(_outcome([_errored("q00000")], 1))
+    assert capsys.readouterr().out.splitlines() == [
+        "[batch] all 1 request errored: invalid_request_error: Your credit balance is too low"]
