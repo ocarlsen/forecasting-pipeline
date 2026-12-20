@@ -37,10 +37,31 @@ What each round searches:
 Run directories used: for 2026-12-06, the search run `20261206T003704Z-search-2026-12-06` (the
 resumed run: its search file, `search_log.json` and `search_failed_questions.json` are identical
 to the first attempt's, and it alone holds the no-search arm's forecasts) and the live run
-`20261206T001722Z-live-2026-12-06`. For 2026-12-20, the live run and the search run that wrote
-the files uploaded to FRI, and the run that holds the no-search arm's forecasts if a resume puts
-them in a different directory, all recorded in this file when the round is uploaded, or when the
-resume completes if that is later, and before 2026-12-27.
+`20261206T001722Z-live-2026-12-06`. For 2026-12-20 (uploaded 2026-12-19, PT):
+
+- Live run: `20261220T001059Z-live-2026-12-20` (raw and Platt files uploaded).
+- Search run: `20261220T013742Z-search-2026-12-20`. It wrote the uploaded search file and holds
+  the no-search arm's forecasts (`nosearch/`). It was run without `--allow-failures`, and 1 of 485
+  answers failed to parse (`DGS20`: only the first resolution date answered).
+- Discarded search run: `20261220T003635Z-search-2026-12-20`, run earlier the same day. It was
+  never uploaded. Every question's dynamic-filtering code errored at least once (804 errors), and
+  61 of 485 answers said the search had failed (issue #20). The decision to discard it was made
+  before any question resolved. Its search file is kept at
+  `out/search/discarded/2026-12-20.anonymous-106.2.run1-20261220T003635Z.json`.
+- Pilots on the 2026-12-20 set (no forecast file, no history):
+  - `20261220T011209Z-search-pilot-2026-12-20`: diagnosis, with the full logging of #21.
+  - `20261220T012339Z-search-pilot-2026-12-20`: the prompt note of #22.
+  - `20261220T013549Z-search-pilot-2026-12-20`: direct calls (#23), 0 code errors.
+
+**Open: the 2026-12-20 arms differ from 2026-12-06.** Between the two rounds the search arm
+changed in two ways:
+
+- the search tool now runs with `allowed_callers: ["direct"]` (#23), so there is no dynamic
+  filtering;
+- both arms share a new system-prompt note (#22, shortened in #23).
+
+Whether 2026-12-20 still pools with 2026-12-06 in the primary is not decided here. It needs an
+amendment to this file before 2026-12-27.
 
 The comparisons below use rows scored by us, never FRI's scores.
 
