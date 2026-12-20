@@ -32,19 +32,14 @@ SEARCH_FEE_USD = 0.01
 # gate stays a true ceiling. Priced at the model's input rate (batch-discounted when batching).
 SEARCH_RESULT_TOKENS_PER_SEARCH = 60_000
 
-# How to use the tool (issue #20). In the Dec 20 round the model's own dynamic-filtering code
-# assumed `web_search()` returns a list and crashed on the JSON string it actually returns, or
-# looped past `max_uses`; 61 of 485 answers then said the search had failed and ignored results
-# that had come back. No number here: `--max-searches` sets the cap. It is part of the shared
-# instructions, so the no-search arm gets it too and the arms still differ only by the tool and
-# NOSEARCH_ADDENDUM.
+# How to read a search that errors (issue #20). In the Dec 20 round 61 of 485 answers said the
+# search had failed and ignored results that had come back. No number here: `--max-searches` sets
+# the cap. It is part of the shared instructions, so the no-search arm gets it too and the arms
+# still differ only by the tool and NOSEARCH_ADDENDUM.
 SEARCH_TOOL_NOTE = (
-    " Searches are capped per question: run only the ones you need, one query per call, and "
-    "stop when the tool reports a limit. Never call `web_search()` in a loop: make one call "
-    "per code step. If you write code to filter results, `web_search()` "
-    "returns a JSON string: call `json.loads()` on it before indexing. If a code step errors, "
-    "the search results already returned are still valid: use them, and do not say the search "
-    "failed."
+    " Searches are capped per question: run only the ones you need, and stop when the tool "
+    "reports a limit. If a search returns an error, the results already returned are still "
+    "valid: use them, and do not say the search failed."
 )
 
 SEARCH_SYSTEM_INSTRUCTIONS = (
@@ -73,8 +68,22 @@ NOSEARCH_ADDENDUM = (
 MAX_SEARCH_FAILED_FRACTION = 0.25
 
 
+# Direct calls only, no dynamic filtering (issue #20). On web_search_20260209 `allowed_callers`
+# defaults to code execution: the model writes Python that calls web_search() in a sandbox. In
+# the Dec 20 pilots that code crashed at least once on every question (it indexed the JSON string
+# web_search() returns as a list, or looped past max_uses), and a prompt hint did not stop the
+# first-step crash. Anthropic's web search docs: "To call web search directly, without dynamic
+# filtering, set `allowed_callers: ["direct"]`."
+WEB_SEARCH_ALLOWED_CALLERS = ["direct"]
+
+
 def search_tool(max_searches: int) -> dict:
-    return {"type": WEB_SEARCH_TOOL_TYPE, "name": "web_search", "max_uses": max_searches}
+    return {
+        "type": WEB_SEARCH_TOOL_TYPE,
+        "name": "web_search",
+        "max_uses": max_searches,
+        "allowed_callers": list(WEB_SEARCH_ALLOWED_CALLERS),
+    }
 
 
 def build_search_request_params(

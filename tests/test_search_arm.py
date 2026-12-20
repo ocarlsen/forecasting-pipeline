@@ -53,7 +53,8 @@ def test_search_request_has_tool_and_search_instructions(specs):
     model = get_model(MODEL)
     for spec in sp:
         p = search.build_search_request_params(spec, model, max_searches=3)
-        assert p["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}]
+        assert p["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3,
+                               "allowed_callers": ["direct"]}]
         assert p["system"] == search.SEARCH_SYSTEM_INSTRUCTIONS
         assert "run at least one web search" in p["system"]
         assert "no access to any tool" not in p["system"]
