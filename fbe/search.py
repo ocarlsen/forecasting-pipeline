@@ -32,6 +32,21 @@ SEARCH_FEE_USD = 0.01
 # gate stays a true ceiling. Priced at the model's input rate (batch-discounted when batching).
 SEARCH_RESULT_TOKENS_PER_SEARCH = 60_000
 
+# How to use the tool (issue #20). In the Dec 20 round the model's own dynamic-filtering code
+# assumed `web_search()` returns a list and crashed on the JSON string it actually returns, or
+# looped past `max_uses`; 61 of 485 answers then said the search had failed and ignored results
+# that had come back. No number here: `--max-searches` sets the cap. It is part of the shared
+# instructions, so the no-search arm gets it too and the arms still differ only by the tool and
+# NOSEARCH_ADDENDUM.
+SEARCH_TOOL_NOTE = (
+    " Searches are capped per question: run only the ones you need, one query per call, and "
+    "stop when the tool reports a limit. Never call `web_search()` in a loop: make one call "
+    "per code step. If you write code to filter results, `web_search()` "
+    "returns a JSON string: call `json.loads()` on it before indexing. If a code step errors, "
+    "the search results already returned are still valid: use them, and do not say the search "
+    "failed."
+)
+
 SEARCH_SYSTEM_INSTRUCTIONS = (
     "You are a careful, calibrated forecaster for the ForecastBench benchmark. You will be "
     "given one question (or, for a dataset question, several resolution dates for the same "
@@ -41,6 +56,7 @@ SEARCH_SYSTEM_INSTRUCTIONS = (
     "probability that the question resolves YES (or, for a numeric/threshold dataset question, "
     "that the stated condition holds), for each resolution date asked. Use the full [0,1] range; "
     "do not default to 0.5 out of caution."
+    + SEARCH_TOOL_NOTE
 )
 
 
