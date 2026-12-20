@@ -139,13 +139,45 @@ def _code_execution_error(content) -> str | None:
     return None
 
 
+CODE_STDOUT_CAP = 4000  # stdout can echo whole result pages; stderr is kept in full
+
+
+def _field(obj, name):
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _code_run(code, content) -> dict:
+    """One dynamic-filtering step, for diagnosis (issue #20): the code the tool ran, its return
+    code or error code, the FULL stderr (the short `code_errors` string cuts the traceback off
+    before the exception line) and stdout capped at CODE_STDOUT_CAP characters."""
+    stdout = _field(content, "stdout")
+    stdout = None if stdout is None else str(stdout)
+    if stdout is not None and len(stdout) > CODE_STDOUT_CAP:
+        stdout = stdout[:CODE_STDOUT_CAP] + f"... [{len(stdout) - CODE_STDOUT_CAP} chars cut]"
+    stderr = _field(content, "stderr")
+    return {
+        "code": code,
+        "return_code": _field(content, "return_code"),
+        "error_code": _error_code(content),
+        "stderr": None if stderr is None else str(stderr),
+        "stdout": stdout,
+    }
+
+
 def extract_search_log(message) -> dict:
     """Queries, result URLs (with page_age when present), error codes and counts from one
     response. A web_search_tool_result whose content is an error object rather than a list is
     recorded, never raised. `n_result_blocks` counts web_search_tool_result blocks, `n_results`
     the results returned in them, `errors` the web search error codes, `code_errors` the errors
-    in code_execution_tool_result blocks."""
+    in code_execution_tool_result blocks. `code_runs` keeps every filtering step in full (code,
+    return code, full stderr, capped stdout) and `narration` the text blocks before the final
+    answer, so a filter failure and how the model read it can be diagnosed (issue #20)."""
     queries: list = []
+    code_runs: list[dict] = []
+    code_by_id: dict = {}
+    texts: list[str] = []
     results: list[dict] = []
     errors: list[str] = []
     code_errors: list[str] = []
@@ -155,6 +187,7 @@ def extract_search_log(message) -> dict:
         if btype == "server_tool_use":
             # Other server_tool_use blocks are the dynamic-filtering code, not searches.
             if getattr(block, "name", None) != "web_search":
+                code_by_id[getattr(block, "id", None)] = _field(getattr(block, "input", None), "code")
                 continue
             inp = getattr(block, "input", None)
             if isinstance(inp, dict):
@@ -176,9 +209,13 @@ def extract_search_log(message) -> dict:
             else:
                 errors.append(_error_code(content) or "unknown_error")
         elif btype == "code_execution_tool_result":
-            err = _code_execution_error(getattr(block, "content", None))
+            content = getattr(block, "content", None)
+            err = _code_execution_error(content)
             if err is not None:
                 code_errors.append(err)
+            code_runs.append(_code_run(code_by_id.get(getattr(block, "tool_use_id", None)), content))
+        elif btype == "text":
+            texts.append(getattr(block, "text", None))
     return {
         "queries": queries,
         "results": results,
@@ -186,6 +223,8 @@ def extract_search_log(message) -> dict:
         "n_result_blocks": n_result_blocks,
         "n_results": len(results),
         "code_errors": code_errors,
+        "code_runs": code_runs,
+        "narration": texts[:-1],
     }
 
 
