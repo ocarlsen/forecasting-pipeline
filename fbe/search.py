@@ -40,7 +40,8 @@ SEARCH_RESULT_TOKENS_PER_SEARCH = 60_000
 # NOSEARCH_ADDENDUM.
 SEARCH_TOOL_NOTE = (
     " Searches are capped per question: run only the ones you need, one query per call, and "
-    "stop when the tool reports a limit. If you write code to filter results, `web_search()` "
+    "stop when the tool reports a limit. Never call `web_search()` in a loop: make one call "
+    "per code step. If you write code to filter results, `web_search()` "
     "returns a JSON string: call `json.loads()` on it before indexing. If a code step errors, "
     "the search results already returned are still valid: use them, and do not say the search "
     "failed."
