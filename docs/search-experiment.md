@@ -1,12 +1,36 @@
 # Search experiment: analysis plan
 
-This plan is written before any row used in its analyses has resolved. It fixes what is
+This plan is written before any row used in its primary analysis has resolved. It fixes what is
 compared and when, so the result cannot be chosen after the data is seen.
 
 History: the plan was first fixed on 2026-12-04 for the 2026-12-06 round alone (commit 0fc2033).
 It was amended on 2026-12-08, before any row of either round resolved (the first 2026-12-06 rows
 resolve on 2026-12-13), to pool the 2026-12-06 and 2026-12-20 rounds and to add an exploratory
-market arm in the 2026-12-20 round. The 2026-12-04 text is in the git history.
+market arm in the 2026-12-20 round. It was amended again on 2026-12-26, to make the 2026-12-20
+round alone the primary (next section). The earlier texts are in the git history.
+
+### Amendment of 2026-12-26: 2026-12-20 alone is the primary
+
+- **Decision.** The primary result uses the 2026-12-20 round alone. The 2026-12-06 round is
+  reported separately, as a secondary. No estimate that combines the two rounds is computed
+  anywhere, primary or secondary.
+- **Reason.** The setup changed between the rounds, so they do not test the same thing. In
+  2026-12-20 the search tool ran with `allowed_callers: ["direct"]` (#23), so there was no dynamic
+  filtering, and the search and no-search medium arms shared a new system-prompt note (#22,
+  shortened in #23).
+- **Cost.** The primary has about half the data the pooled plan had, so a small effect is more
+  likely to go undetected.
+- **Timing.** The amendment was made before any 2026-12-20 dataset row resolved: the first ones
+  resolve on 2026-12-27. Some 2026-12-20 market questions may already have closed; none has been
+  scored by us, and they are not in the primary.
+- **What had been seen.** Some 2026-12-06 rows had resolved and been scored. On 2026-12-21 an
+  automated weekly check of our submitted files reported plain Brier for that round's raw and
+  search files on 190 resolved dataset questions, and the author read it before making this
+  decision. Analysing 2026-12-20 alone had already been recommended in the project notes on
+  2026-12-20 (UTC), because of the changed setup and before that check ran. The 2026-12-06 result is therefore not a blind
+  one, and it is reported with that caveat.
+- **Unchanged.** The look date, and the comparison: dataset questions, search minus raw, plain
+  Brier, the 7-day and 30-day horizons together.
 
 ## Design
 
@@ -53,31 +77,29 @@ to the first attempt's, and it alone holds the no-search arm's forecasts) and th
   - `20261220T012339Z-search-pilot-2026-12-20`: the prompt note of #22.
   - `20261220T013549Z-search-pilot-2026-12-20`: direct calls (#23), 0 code errors.
 
-**Open: the 2026-12-20 arms differ from 2026-12-06.** Between the two rounds the search arm
-changed in two ways:
+**The 2026-12-20 arms differ from 2026-12-06.** Between the two rounds the setup changed in two
+ways:
 
 - the search tool now runs with `allowed_callers: ["direct"]` (#23), so there is no dynamic
   filtering;
-- both arms share a new system-prompt note (#22, shortened in #23).
+- the search and no-search medium arms share a new system-prompt note (#22, shortened in #23).
 
-Whether 2026-12-20 still pools with 2026-12-06 in the primary is not decided here. It needs an
-amendment to this file before 2026-12-27.
+This is why the two rounds are analysed separately.
 
 The comparisons below use rows scored by us, never FRI's scores.
 
 ## Primary analysis
 
-One primary result: dataset questions, the search arm minus the raw arm, in plain Brier score,
-pooled over both rounds and over the 7-day and the 30-day horizons together.
+One primary result: dataset questions of the 2026-12-20 round, the search arm minus the raw arm,
+in plain Brier score, over the 7-day and the 30-day horizons together.
 
-- Pooling: every included dataset row of both rounds enters one row-weighted mean, as in the
-  single-round plan. Rounds are not weighted separately.
-- Interval: a paired bootstrap clustered by question id ACROSS rounds: a dataset question that
-  appears in both rounds is one cluster holding all its rows from both rounds (its rounds and
-  horizons move together). 4,000 draws, a percentile 95% interval, `random.Random(1)` as its
-  first and only use of that generator, computed with `paired_bootstrap` in
-  `scripts/bootstrap.py` with the question id alone as the cluster key. Rows are sorted by (question id, round, resolution date)
-  before any resampling, so the interval does not depend on file order.
+- Every included dataset row of the round enters one row-weighted mean, as in the 2026-12-04
+  single-round plan. No 2026-12-06 row enters it.
+- Interval: a paired bootstrap clustered by question id (a question's 7-day and 30-day rows move
+  together). 4,000 draws, a percentile 95% interval, `random.Random(1)` as its first and only use
+  of that generator, computed with `paired_bootstrap` in `scripts/bootstrap.py` with the question
+  id as the cluster key. Rows are sorted by (question id, resolution date) before any resampling,
+  so the interval does not depend on file order.
 - Significant means the primary interval excludes zero. An interval that includes zero is
   reported as not distinguishable from zero, not as "no effect".
 - The result is an effect of "the search arm": search plus medium effort plus the search prompt.
@@ -85,12 +107,14 @@ pooled over both rounds and over the 7-day and the 30-day horizons together.
   them, and that comparison is secondary.
 
 The analysis is one script, `scripts/search_experiment.py`; nothing else produces the primary
-result. It is extended to take both rounds before the look, to exactly this specification
-(issue #15). That work is developed and tested against synthetic fixtures only, and is merged
+result. Before the look it is extended to take both rounds and analyse each one separately, to
+exactly this specification (issue #15). That work is developed and tested against synthetic fixtures only, and is merged
 before any real resolution set is passed to it. It prints each resolution set's sha256 first and
 refuses (exit 2) if either set has no resolved due+30 dataset rows.
 
 ### Inclusion
+
+These rules apply to each round separately, for the primary and for the secondaries.
 
 - Rows: one per dataset question, round and resolution date, where the date is the round's due
   date plus 7 or plus 30 days, resolved in FRI's published resolution set for that round, as
@@ -111,32 +135,24 @@ refuses (exit 2) if either set has no resolved due+30 dataset rows.
   contains its due+30 (2027-01-19) dataset rows. The 2026-12-06 resolution set is downloaded at
   the same time. Both sha256s are recorded before any score is computed. A download without the
   due+30 rows is not the look, and the script refuses it.
-- There is no separate look at the 2026-12-06 round on 2027-01-12. Its single-round result is a
-  secondary, computed at this one look.
+- There is no separate look at the 2026-12-06 round on 2027-01-12. Its result is a secondary,
+  computed at this one look.
 - FRI's preliminary leaderboard will show the submitted files' scores earlier. That view is not
   the analysis and changes nothing in this plan.
+- Our own weekly check of submitted files does not score the 2026-12-20 round before the look.
+  It has already scored the 2026-12-06 round and may do so again; that changes nothing in this
+  plan either.
 
-### If the 2026-12-20 round has no usable search arm
+### No fallback to the 2026-12-06 round
 
-The trigger is a state of the run directories, not a choice. The 2026-12-20 round enters the
-pooled primary if, and only if, both of these exist from runs on the 2026-12-20 due date (UTC):
+The 2026-12-08 plan made the 2026-12-06 round alone the primary if the 2026-12-20 round had no
+usable search arm. That fallback no longer applies. Both files it required exist from runs on the
+2026-12-20 due date (UTC): the raw file of a completed `fbe live` run, and a search file covering
+all 250 dataset questions from a completed `fbe search` run without `--allow-failures` (the run
+directories are listed above).
 
-- a raw file written by a completed `fbe live` run, and
-- a search file covering every dataset question, written by a completed `fbe search` run without
-  `--allow-failures`.
-
-A cap refusal or other refusal followed by a successful rerun on the same due date is not a
-failure: the successful run counts. If either condition is not met, the primary is the 2026-12-06
-round alone, exactly as fixed on 2026-12-04 (same specification with one round, one look at the
-first download on or after 2027-01-12 that contains the 2026-12-06 due+30 rows). The cause is
-then committed to this file before 2026-12-27 (the first 2026-12-20 resolution) and stated in the
-report. Whatever of the 2026-12-20 round's results its files allow (its dataset comparisons and
-the market section, each computed on the 2026-12-20 round alone) are then still reported at the
-2027-01-26 look, as descriptive results outside the primary, with the missing parts named. No
-estimate pooling the two rounds is computed in that case.
-
-If the search file exists but its market rows were not searched (for example a `--kinds dataset`
-run), the pooled primary stands and the market section reports that it has no data.
+The 2026-12-06 round is never the primary, whatever either round shows. If FRI never publishes the
+2026-12-20 due+30 dataset rows, there is no primary result, and the report says so.
 
 ### Later rounds
 
@@ -145,11 +161,17 @@ plan, written before that round's data resolves. A null result here is reported 
 
 ## Secondary analyses (dataset)
 
-All are descriptive, at the same look, with the same bootstrap (a fresh seed-1 generator each),
-pooled over both rounds unless stated:
+All are descriptive, at the same look, with the same bootstrap (a fresh seed-1 generator each,
+clustered by question id within the round). Each is computed for one round at a time, and the
+two rounds are never combined.
+
+For the 2026-12-06 round, search minus raw over both horizons together: the primary's
+specification applied to that round. It is not a second primary, and no significance claim is made
+from it.
+
+For each round separately:
 
 - The 7-day-only and the 30-day-only differences, search minus raw.
-- Each round alone, search minus raw (clustered by question id within the round).
 - Search minus no-search medium: the search effect.
 - No-search medium minus raw: the effort and prompt effect.
 - The split by whether the model actually searched on a question (from `search_log.json`). This is descriptive only,
@@ -191,9 +213,11 @@ answer parsed; they are not dropped or imputed.
 
 - The no-search arm's failed parses are left out of its history file, so its comparisons use the
   questions it answered; the count is reported.
-- The intervals treat questions as independent. The two rounds' windows overlap (2026-12-06 to
-  2027-01-05 and 2026-12-20 to 2027-01-19) and different questions share drivers, so the
-  intervals are conditional on this six-week period and on question-level independence, and
-  may be too narrow.
+- The intervals treat questions as independent. Different questions share drivers, so each
+  round's intervals are conditional on that round's window (2026-12-06 to 2027-01-05, and
+  2026-12-20 to 2027-01-19) and on question-level independence, and may be too narrow.
+- The two rounds are not independent of each other: their windows overlap, and 51 of each round's
+  250 dataset question ids appear in both. Agreement between them is not an independent
+  replication.
 - Plain Brier here is our own score on resolved rows. It is not FRI's difficulty-adjusted index
   and is not compared with it.
